@@ -52,7 +52,7 @@ struct FakeState {
     std::map<std::string, std::string> sourceBySelector{
         {"AcquisitionStart", "Off"}, {"FrameStart", "Off"}, {"RecordingStart", "Off"}};
     std::map<std::string, std::string> enums;
-    std::map<std::string, std::int64_t> integers{{"ChunkModeActive", 1}};
+    std::map<std::string, std::int64_t> integers{{"ChunkModeActive", 1}, {"StageInitialized", 1}};
     bool failStopAcquisition = false;
     bool failModeRestore = false;
     bool deliverBuffers = true;
@@ -65,6 +65,10 @@ struct FakeState {
 /** The two interface features that describe the listed devices. */
 _C4FeatureInfo_Hdl deviceSelector{10, "DeviceSelector"};
 _C4FeatureInfo_Hdl deviceSerialNumber{11, "DeviceSerialNumber"};
+_C4FeatureInfo_Hdl stageInit{12, "StageInit"};
+_C4FeatureInfo_Hdl stageInitialized{13, "StageInitialized"};
+bool reportsStageInit = true;
+AccessMode_e stageInitAccess = C4FTR_ACCESSMODE_WO;
 
 FakeState& state()
 {
@@ -248,8 +252,11 @@ C4HDL_ERROR C4Dev_release(C4_DEVICE device)
 
 C4HDL_ERROR C4Dev_getFeatureList(const C4_DEVICE, C4_FEATUREINFO** list)
 {
-    auto* features = static_cast<C4_FEATUREINFO*>(std::malloc(sizeof(C4_FEATUREINFO)));
-    features[0] = nullptr;
+    auto* features = static_cast<C4_FEATUREINFO*>(std::malloc(3U * sizeof(C4_FEATUREINFO)));
+    std::size_t index = 0;
+    if (reportsStageInit) features[index++] = &stageInit;
+    features[index++] = &stageInitialized;
+    features[index] = nullptr;
     *list = features;
     return C4HDL_ERR_SUCCESS;
 }
@@ -490,9 +497,10 @@ C4HDL_ERROR C4Ftr_release(C4_FEATUREINFO* list)
     return C4HDL_ERR_SUCCESS;
 }
 
-C4HDL_ERROR C4Ftr_getType(const C4_FEATUREINFO, Type_e* type)
+C4HDL_ERROR C4Ftr_getType(const C4_FEATUREINFO feature, Type_e* type)
 {
-    *type = C4FTR_TYPE_UNKNOWN;
+    *type = feature == &stageInit ? C4FTR_TYPE_COMMAND
+        : feature == &stageInitialized ? C4FTR_TYPE_BOOLEAN : C4FTR_TYPE_UNKNOWN;
     return C4HDL_ERR_SUCCESS;
 }
 
@@ -519,9 +527,10 @@ C4HDL_ERROR C4Ftr_getDescription(const C4_FEATUREINFO, char* buffer, std::size_t
     return writeText(buffer, size, "");
 }
 
-C4HDL_ERROR C4Ftr_getAccessMode(const C4_FEATUREINFO, AccessMode_e* access)
+C4HDL_ERROR C4Ftr_getAccessMode(const C4_FEATUREINFO feature, AccessMode_e* access)
 {
-    *access = C4FTR_ACCESSMODE_UNKNOWN;
+    *access = feature == &stageInit ? stageInitAccess
+        : feature == &stageInitialized ? C4FTR_ACCESSMODE_RO : C4FTR_ACCESSMODE_UNKNOWN;
     return C4HDL_ERR_SUCCESS;
 }
 
@@ -580,7 +589,8 @@ C4HDL_ERROR C4Ftr_readString(const C4_FEATUREINFO feature, char* buffer, std::si
 int main(int argc, char** argv)
 {
     const bool sourceMetadataOnly = argc == 2 && std::string(argv[1]) == "--source-metadata";
-    if (argc != 1 && !sourceMetadataOnly) return 2;
+    const bool panelMetadataOnly = argc == 2 && std::string(argv[1]) == "--panel-metadata";
+    if (argc != 1 && !sourceMetadataOnly && !panelMetadataOnly) return 2;
     namespace fs = std::filesystem;
     std::error_code ec;
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -627,6 +637,45 @@ int main(int argc, char** argv)
             return 1;
         }
     }
+    // The action's capability lookup must retain the actual command and
+    // read-only status from the vendor's feature list. Do not execute either
+    // action or any stage operation: this is an idle metadata observation.
+    {
+        heliotis::PanelObservation observation;
+        if (!check(device->readPanelObservation(&observation, &error),
+                   "Idle panel observation must load feature metadata.")) return 1;
+        const auto command = device->panelFeatureInfo("StageInit");
+        const auto status = device->panelFeatureInfo("StageInitialized");
+        if (!check(command && command->type == heliotis::FeatureType::Command
+                       && command->access == heliotis::FeatureAccess::WriteOnly
+                       && status && status->type == heliotis::FeatureType::Boolean
+                       && status->access == heliotis::FeatureAccess::ReadOnly,
+                   "Panel metadata must retain the reported StageInit capability and completion state.")) return 1;
+
+        reportsStageInit = false;
+        device->invalidatePanelMetadata();
+        if (!check(device->readPanelObservation(&observation, &error)
+                       && !device->panelFeatureInfo("StageInit"),
+                   "An unreported StageInit command must remain absent.")) return 1;
+
+        reportsStageInit = true;
+        stageInitAccess = C4FTR_ACCESSMODE_RO;
+        device->invalidatePanelMetadata();
+        if (!check(device->readPanelObservation(&observation, &error),
+                   "Idle panel observation must refresh feature metadata.")) return 1;
+        const auto readOnly = device->panelFeatureInfo("StageInit");
+        if (!check(readOnly && readOnly->access == heliotis::FeatureAccess::ReadOnly,
+                   "A reported read-only command must not become writable.")) return 1;
+        stageInitAccess = C4FTR_ACCESSMODE_WO;
+        device->invalidatePanelMetadata();
+    }
+    if (panelMetadataOnly) {
+        device->close();
+        system.reset();
+        fs::remove_all(root, ec);
+        return 0;
+    }
+
     const auto connect = [](const bool connected) {
         std::lock_guard<std::mutex> lock(state().mutex);
         state().connected = connected;
