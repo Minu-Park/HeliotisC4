@@ -31,6 +31,12 @@ option(HELIOTISC4_ENABLE_SDK "Resolve C4HdlC for implementation work" OFF)
 option(HELIOTISC4_BUILD_PLAYGROUND_PLUGIN
     "Build the HeliotisC4 Playground device plugin MODULE." OFF)
 option(HELIOTISC4_BUILD_TESTS "Build the standalone HeliotisC4 module tests" OFF)
+option(HELIOTISC4_BUILD_FRAME_CONVERSION_TESTS
+    "Build the GE frame-conversion test without enabling the C4Utility implementation." OFF)
+if(HELIOTISC4_BUILD_FRAME_CONVERSION_TESTS AND NOT HELIOTISC4_BUILD_TESTS)
+    message(FATAL_ERROR
+        "[HeliotisC4] HELIOTISC4_BUILD_FRAME_CONVERSION_TESTS requires HELIOTISC4_BUILD_TESTS=ON.")
+endif()
 
 if(HELIOTISC4_BUILD_PLAYGROUND_PLUGIN)
     set(HELIOTISC4_ENABLE_SDK ON)
@@ -42,6 +48,13 @@ if(PROJECT_NAME STREQUAL "HeliotisC4" AND PROJECT_IS_TOP_LEVEL AND
    HELIOTISC4_BUILD_PLAYGROUND_PLUGIN)
     find_package(PlaygroundPluginSDK CONFIG REQUIRED)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+if(HELIOTISC4_BUILD_FRAME_CONVERSION_TESTS AND NOT TARGET Playground::DevicePluginSDK)
+    if(NOT COMMAND playground_device_plugin_sdk)
+        find_package(PlaygroundPluginSDK CONFIG REQUIRED)
+    endif()
+    # The SDK creates this interface lazily; no plugin target is needed.
+    playground_device_plugin_sdk()
 endif()
 
 # The module does not distribute the proprietary SDK. Enable SDK discovery only
@@ -346,7 +359,8 @@ if(HELIOTISC4_BUILD_TESTS)
         COMMAND heliotis_c4_feature_float_test
     )
 
-    if(HELIOTISC4_BUILD_PLAYGROUND_PLUGIN AND TARGET Playground::DevicePluginSDK)
+    if(HELIOTISC4_BUILD_FRAME_CONVERSION_TESTS OR
+       (HELIOTISC4_BUILD_PLAYGROUND_PLUGIN AND TARGET Playground::DevicePluginSDK))
         add_executable(heliotis_c4_frame_conversion_test
             Tests/FrameConversionTest.cpp
             HeliotisFrameConversion.cpp)
