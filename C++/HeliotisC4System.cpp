@@ -1703,8 +1703,8 @@ std::string HeliotisC4Device::panelIdleErrorLocked() const
 bool HeliotisC4Device::ensurePanelMetadataLocked(std::string* errorMessage) const
 {
     if (_panelMetadataLoaded) return true;
-    static constexpr std::array<const char*, 15> mappedNames{{
-        "StageInitialized", "StageInMotion", "Position",
+    static constexpr std::array<const char*, 16> mappedNames{{
+        "StageInit", "StageInitialized", "StageInMotion", "Position",
         "DeviceTemperature", "DeviceTemperatureSelector",
         "LightControllerSelector", "LightControllerSource", "LightBrightness",
         "UserOutputSelector", "UserOutputValue",
