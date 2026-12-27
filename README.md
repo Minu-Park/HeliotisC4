@@ -6,7 +6,7 @@ HeliotisC4 is a C++17 device-runtime module for Heliotis heliInspect H8 systems 
 
 - `HeliotisC4::Core` provides SDK-neutral frame and feature contracts.
 - `HELIOTISC4_ENABLE_SDK=ON` adds the Windows or Linux x64 C4Utility implementation.
-- `HELIOTISC4_BUILD_TESTS=ON` builds the standalone contract and SDK-layout tests.
+- `HELIOTISC4_BUILD_TESTS=ON` builds the standalone contract and SDK-layout tests. Add `HELIOTISC4_BUILD_FRAME_CONVERSION_TESTS=ON` with an installed Playground Plugin SDK to exercise production GE frame conversion without enabling C4Utility.
 - The Playground device plugin (`HELIOTISC4_BUILD_PLAYGROUND_PLUGIN=ON`) is written completely against the Plugin SDK v1 (`<Playground/DevicePlugin.h>`) and built by one `playground_add_device_plugin()` call in `C++/CMakeLists.txt`. The current source SDK compiles its connection support into the plugin without requiring Qt; the plugin code and its CMake file do not depend on Qt. The standard device panel draws the declared status lines and actions; there is no plugin QML part.
 - Frame conversion lives in `C++/HeliotisFrameConversion.cpp`: it retains the exact host arrays delivered by C4Hdl, including the reported vendor identity when available, and publishes the interpreted image/range resources with source provenance. That does not claim these arrays are the original physical transport encoding or imply a zero-copy vendor receive path.
 
@@ -84,6 +84,22 @@ generated package. Use a fresh build directory or explicitly update
 `PlaygroundPluginSDK_DIR` when selecting another SDK. This Release software
 gate does not establish physical-device, Debug or cross-platform acceptance.
 Set `CMAKE_BUILD_TYPE=Release` for a single-configuration generator.
+
+### Vendor-independent frame conversion validation
+
+The frame-conversion regression calls the same conversion code used in the plugin,
+but does not call C4Utility or require the vendor runtime. It can also run on
+macOS with the compatible Playground Plugin SDK and no vendor installation:
+
+```sh
+cmake -S . -B build/conversion -DCMAKE_PREFIX_PATH="<PluginSDK>" -DCMAKE_BUILD_TYPE=Release -DHELIOTISC4_BUILD_TESTS=ON -DHELIOTISC4_BUILD_FRAME_CONVERSION_TESTS=ON
+cmake --build build/conversion --config Release --target heliotis_c4_frame_conversion_test
+ctest --test-dir build/conversion -C Release -R '^heliotis_c4_frame_conversion$' --output-on-failure
+```
+
+Leave `HELIOTISC4_ENABLE_SDK` and `HELIOTISC4_BUILD_PLAYGROUND_PLUGIN` off
+in this fresh build directory. The vendor-linked plugin and runtime-open tests
+remain separate and are not validated by this command.
 
 ## Application control
 
