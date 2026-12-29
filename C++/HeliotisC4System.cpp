@@ -2606,7 +2606,7 @@ bool HeliotisC4Device::copyFrame(
 
         // A format the SDK does not name is mapped to the nearest storage: the typed getter that
         // reports data, Uint16 when both do. Bytes that are not a whole number of samples publish
-        // as raw Mono8 below. Nothing is dropped because the format is unknown.
+        // as bytes below. Nothing is dropped because the format is unknown.
         bool formatFitted = false;
         std::optional<std::uint32_t> probedBytes;
         if (!sampleStorageKnown) {
@@ -2711,7 +2711,7 @@ bool HeliotisC4Device::copyFrame(
         FramePart part;
         partfit::Shape shape;
         if (whole.remainderBytes != 0U) {
-            // Not a whole number of samples: no sample format fits, so publish the bytes as raw Mono8.
+            // Not a whole number of samples: no sample format fits, so publish the bytes.
             part.samples = partfit::rawBytes(
                 sampleStorage == SampleStorage::Float64
                     ? static_cast<const void*>(doubles.data()) : static_cast<const void*>(words.data()),

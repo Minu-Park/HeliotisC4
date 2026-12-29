@@ -191,9 +191,8 @@ int main()
                    && published.images().front().descriptor.displayName == "Intensity"
                    && published.images().front().descriptor.registration
                        == GraphicsImageRegistration::Unspecified
-                   && published.images().front().descriptor.derivedFromSources.size() == 1U
-                   && published.images().front().descriptor.derivedFromSources.front().sourceComponentId
-                       == "source.0:0.1",
+                   && published.images().front().descriptor.derivedFromSources.empty()
+                   && published.images().front().payload.channels.front().componentId == "source.0:0.1",
                "One grouped range and intensity image must publish."))
         return 1;
     const auto& intensityImage = published.images().front();
@@ -305,25 +304,17 @@ int main()
         if (!check(sources[0].payload.layout.format->code == 0
                        && !sources[2].payload.layout.format
                        && sources[3].payload.layout.format->code == wideCode
-                       && interpreted.descriptor.derivedFromSources.size() == 3U
-                       && image.descriptor.derivedFromSources.size() == 1U
-                       && image.descriptor.derivedFromSources.front().sourceComponentId == sources[1].descriptor.id
+                       && interpreted.payload.z.samples.componentId == sources[0].descriptor.id
+                       && image.payload.channels.front().componentId == sources[1].descriptor.id
                        && image.payload.significantBits == 12U
                        && exact(imageStored(result, image, 0, 0), 10.0)
                        && exact(storedAt(result, interpreted.payload.z, 1, 1), 4.5)
                        && exact(storedAt(result, interpreted.payload.intensity, 1, 0), 20.0)
                        && extraPreview.payload.width == 3 && extraPreview.payload.height == 1
-                       && extraSource != nullptr
-                       && extraSource->payload.layout.standardLayoutFormat.has_value()
-                       && extraSource->payload.layout.standardLayoutFormat->authority == GraphicsFormatAuthority::Pfnc
-                       && extraSource->payload.layout.standardLayoutFormat->code == 0x01080001U
-                       && extraSource->payload.partBytes.at(0).size() == 3U
-                       && std::memcmp(extraSource->payload.partBytes.at(0).data(),
-                                      sources[3].payload.partBytes.at(0).data(), 3U) == 0
-                       && extraPreview.descriptor.derivedFromSources.size() == 1U
-                       && extraPreview.descriptor.derivedFromSources.front().sourceComponentId
-                           == sources[3].descriptor.id,
-                   "Vendor identity and derived storage remain distinct, with raw preview provenance.")) return 1;
+                       && extraSource == &sources[3]
+                       && !extraSource->payload.layout.standardLayoutFormat
+                       && extraPreview.descriptor.derivedFromSources.empty(),
+                   "Every image and field refers to the samples of its own C4 part.")) return 1;
     }
 
     frame.parts.at(1).bitsPerSample = 12;
@@ -742,27 +733,16 @@ int main()
         floatingInput.parts.push_back({heliotis::FramePartKind::Unknown, "Blob", "Coord3D_ABC32f", 2, 2, 64,
                                        std::vector<double>{5.5, 6.5, 7.5, 8.5}});
         const auto floating = convert(floatingInput);
-        std::array<std::uint8_t, 32> expected{};
-        const std::array<double, 4> source{5.5, 6.5, 7.5, 8.5};
-        std::memcpy(expected.data(), source.data(), expected.size());
-        bool counted = false;
-        for (std::size_t index = 0; index < floating.anomalies.count; ++index) {
-            counted = counted || (floating.anomalies.entries[index].reason == Reason::UnsupportedFormat
-                                  && floating.anomalies.entries[index].affectedPart == 2U);
-        }
         const auto& result = floating.frame.value();
         const auto& image = result.images().front();
-        const auto* previewSource = sourceOfChannel(result, image.payload.channels.front());
+        const auto* source = sourceOfChannel(result, image.payload.channels.front());
         if (!check(floating.frame && result.images().size() == 1U
-                       && image.payload.width == 16 && image.payload.height == 2
-                       && previewSource != nullptr
-                       && previewSource->payload.partBytes.at(0).size() == expected.size()
-                       && std::memcmp(previewSource->payload.partBytes.at(0).data(), expected.data(),
-                                      expected.size()) == 0
-                       && image.descriptor.derivedFromSources.size() == 1U
-                       && image.descriptor.derivedFromSources.front().sourceComponentId == "source.0:0.2",
-                   "A floating part with nowhere else to go must derive raw Mono8 bytes with provenance.")
-            || !check(counted, "A floating part shown as raw bytes must be counted as UnsupportedFormat.")) {
+                       && image.payload.width == 2 && image.payload.height == 2
+                       && source != nullptr && source->descriptor.id == "source.0:0.2"
+                       && exact(imageStored(result, image, 0, 0), 5.5)
+                       && exact(imageStored(result, image, 1, 1), 8.5)
+                       && floating.anomalies.total() == 0U,
+                   "A floating part must be an image of its floating samples.")) {
             return 1;
         }
     }
@@ -792,7 +772,7 @@ int main()
                           && blobPreviewSource->payload.partBytes.at(0).size() == bytes.size()
                           && std::memcmp(blobPreviewSource->payload.partBytes.at(0).data(), bytes.data(),
                                          bytes.size()) == 0,
-                      "A raw-byte part must publish as a Mono8 preview declaration.")) {
+                      "A raw-byte part must be an image of its bytes.")) {
             return 1;
         }
     }
@@ -913,7 +893,6 @@ int main()
     }
 
     {
-        // A derived Mono8 declaration refers to the same fixed bytes.
         heliotis::Frame fixed;
         fixed.parts = {{heliotis::FramePartKind::Unknown, "Blob", "Mystery", 2, 2, 8,
                         std::vector<std::uint8_t>{1U, 2U, 3U, 4U}}};

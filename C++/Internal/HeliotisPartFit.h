@@ -93,7 +93,7 @@ struct WholeSamples {
     return {bytes / sampleSize, bytes % sampleSize};
 }
 
-/** Copies delivered bytes into a raw-byte payload; the part then publishes as raw Mono8. */
+/** Copies delivered bytes into a raw-byte payload; the part then publishes as bytes. */
 [[nodiscard]] inline std::vector<std::uint8_t> rawBytes(const void* data, const std::uint64_t bytes)
 {
     const auto* begin = static_cast<const std::uint8_t*>(data);
