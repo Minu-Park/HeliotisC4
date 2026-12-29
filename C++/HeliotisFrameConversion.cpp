@@ -23,6 +23,11 @@ using Reason = heliotis::HeliotisRangeRejection::Reason;
 constexpr const char* kResourceGroup = "0:0";
 constexpr std::size_t kIntMax = static_cast<std::size_t>((std::numeric_limits<int>::max)());
 
+[[nodiscard]] GraphicsFormatIdentity mono8Identity()
+{
+    return GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+}
+
 [[nodiscard]] std::string resourceId(const char* kind, const std::size_t partIndex)
 {
     return std::string(kind) + "." + kResourceGroup + "." + std::to_string(partIndex);
@@ -36,12 +41,6 @@ constexpr std::size_t kIntMax = static_cast<std::size_t>((std::numeric_limits<in
     return static_cast<std::size_t>(std::distance(frame.parts.cbegin(), it));
 }
 
-template <typename T>
-[[nodiscard]] float convertedSample(const T value, const double scale) noexcept
-{
-    return static_cast<float>(static_cast<double>(value) * scale);
-}
-
 [[nodiscard]] std::size_t elementSize(const FramePart& part) noexcept
 {
     return std::visit([](const auto& values) {
@@ -49,7 +48,29 @@ template <typename T>
     }, part.samples);
 }
 
-/** How one part fits onto a GraphicsEngine grid; missing samples stay zero. */
+[[nodiscard]] bool holdsUint16(const FramePart& part) noexcept
+{
+    return std::holds_alternative<std::vector<std::uint16_t>>(part.samples);
+}
+
+[[nodiscard]] bool holdsBytes(const FramePart& part) noexcept
+{
+    return std::holds_alternative<std::vector<std::uint8_t>>(part.samples);
+}
+
+[[nodiscard]] bool holdsDouble(const FramePart& part) noexcept
+{
+    return std::holds_alternative<std::vector<double>>(part.samples);
+}
+
+[[nodiscard]] GraphicsSampleByteOrder hostByteOrder() noexcept
+{
+    const std::uint16_t one = 1U;
+    return *reinterpret_cast<const std::uint8_t*>(&one) == 1U
+        ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+}
+
+/** How one part fits onto a GraphicsEngine grid; missing samples stay invalid. */
 struct Fit {
     int width = 0;
     int height = 0;
@@ -125,51 +146,6 @@ struct AnomalyContext {
     }
 };
 
-/** True when a point of the grid has no value: the part ends early or delivered a non-finite sample. */
-[[nodiscard]] bool hasInvalidPoints(const FramePart& part, const Fit& fit)
-{
-    if (fit.available < fit.expected) return true;
-    return std::visit([&](const auto& values) {
-        for (std::size_t index = 0; index < fit.available; ++index) {
-            if (!std::isfinite(convertedSample(values[index], part.sampleScale))) return true;
-        }
-        return false;
-    }, part.samples);
-}
-
-void writeConvertedSamples(const FramePart& part, const Fit& fit, float* destination, std::uint8_t* mask)
-{
-    if (destination == nullptr) return;
-    std::visit([&](const auto& values) {
-        for (std::size_t index = 0; index < fit.available; ++index) {
-            const float value = convertedSample(values[index], part.sampleScale);
-            destination[index] = value;
-            if (mask != nullptr) mask[index] = std::isfinite(value) ? 1U : 0U;
-        }
-    }, part.samples);
-    for (std::size_t index = fit.available; index < fit.expected; ++index) {
-        destination[index] = 0.0F;
-        if (mask != nullptr) mask[index] = 0U; // Not measured: a zero here is not a height.
-    }
-}
-
-void writeRawSamples(const FramePart& part, const Fit& fit, std::uint16_t* destination)
-{
-    if (destination == nullptr) return;
-    const auto* values = std::get_if<std::vector<std::uint16_t>>(&part.samples);
-    if (values != nullptr && fit.available != 0U) {
-        std::memcpy(destination, values->data(), fit.available * sizeof(std::uint16_t));
-    }
-    if (fit.available < fit.expected) {
-        std::memset(destination + fit.available, 0, (fit.expected - fit.available) * sizeof(std::uint16_t));
-    }
-}
-
-[[nodiscard]] bool holdsRawSamples(const FramePart& part) noexcept
-{
-    return std::holds_alternative<std::vector<std::uint16_t>>(part.samples);
-}
-
 [[nodiscard]] std::uint8_t graphicsBitDepth(const FramePart& part) noexcept
 {
     return part.bitsPerSample == 0
@@ -217,217 +193,156 @@ void writeRawSamples(const FramePart& part, const Fit& fit, std::uint16_t* desti
             && std::isfinite(geometry.xOffset) && std::isfinite(geometry.yOffset));
 }
 
-/** Keep the former narrow metadata field only when the vendor code fits it. */
-[[nodiscard]] int legacySourceFormat(const FramePart& part) noexcept
+[[nodiscard]] double finiteSampleScale(const FramePart& part) noexcept
 {
-    const auto code = part.reportedPixelFormatCode;
-    if (!code || *code < (std::numeric_limits<int>::min)()
-        || *code > (std::numeric_limits<int>::max)()) return 0;
-    return static_cast<int>(*code);
+    return std::isfinite(part.sampleScale) ? part.sampleScale : 1.0;
 }
 
-/** One image part planned for the builder; the builder copies and zero-fills. */
-struct ImagePlan {
-    std::size_t partIndex = 0;
-    GraphicsImageSource source;
-    int sourceFormat = 0;
+[[nodiscard]] GraphicsChannelRole channelRoleFor(const FramePartKind kind) noexcept
+{
+    switch (kind) {
+    case FramePartKind::Intensity: return GraphicsChannelRole::Intensity;
+    case FramePartKind::Confidence: return GraphicsChannelRole::Confidence;
+    case FramePartKind::Range:
+    case FramePartKind::Unknown: break;
+    }
+    return GraphicsChannelRole::CoordinateC;
+}
+
+[[nodiscard]] std::string imageName(const FramePart& part);
+
+template <typename Resource>
+void stampCapture(Resource& resource, const Frame& frame, const heliotis::DeviceIdentity& camera);
+
+/** One retained C4 source component and the handle that resources use to refer to it. */
+struct RetainedSource {
+    std::string id;
+    std::optional<GraphicsFrameBuilder::SourceComponent> component;
 };
 
-[[nodiscard]] std::optional<ImagePlan> planPartImage(const FramePart& part, const std::size_t partIndex,
-                                                     AnomalyContext& anomalies)
+[[nodiscard]] std::optional<GraphicsFrameBuilder::SourceComponent> addComponent(
+    GraphicsFrameBuilder& builder, const std::string& id, const GraphicsSampleComponentLayout& layout,
+    const FramePart& part, const Frame& frame, const heliotis::DeviceIdentity& camera,
+    const std::string& displayName)
 {
-    const auto fit = fitPart(part);
-    if (!fit) {
-        anomalies.note(Reason::MissingData, partIndex,
-                       static_cast<int>((std::min)(std::size_t{part.width}, kIntMax)),
-                       static_cast<int>((std::min)(std::size_t{part.height}, kIntMax)), 0U, 0U);
-        return std::nullopt;
-    }
-    anomalies.noteFit(part, partIndex, *fit);
-
-    ImagePlan plan;
-    plan.partIndex = partIndex;
-    GraphicsImageSource& source = plan.source;
-    if (const auto* values = std::get_if<std::vector<std::uint16_t>>(&part.samples)) {
-        const std::uint8_t bits = part.bitsPerSample == 0
-            ? std::uint8_t{16}
-            : (std::min)(part.bitsPerSample, std::uint8_t{16});
-        const bool eightBit = bits <= 8;
-        if (static_cast<std::size_t>(fit->width) > kIntMax / 2U) {
-            anomalies.note(Reason::SizeLimitExceeded, partIndex, fit->width, fit->height,
-                           part.sampleBytes(), static_cast<std::uint64_t>(fit->expected) * 2U);
-            return std::nullopt;
-        }
-        source.data = values->data();
-        source.bytes = fit->available * sizeof(std::uint16_t);
-        source.width = fit->width;
-        source.height = fit->height;
-        source.stride = fit->width * 2;
-        source.format = GraphicsImagePixelFormat::Mono16;
-        source.conversion = eightBit ? GraphicsImageConversion::NarrowMono16To8
-                                     : GraphicsImageConversion::Copy;
-        source.significantBits = eightBit || bits >= 16 ? std::uint8_t{0} : bits;
-        plan.sourceFormat = legacySourceFormat(part);
-    } else {
-        const std::size_t size = elementSize(part);
-        if (static_cast<std::size_t>(fit->width) > kIntMax / size) {
-            anomalies.note(Reason::SizeLimitExceeded, partIndex, fit->width, fit->height,
-                           part.sampleBytes(), static_cast<std::uint64_t>(fit->expected) * size);
-            return std::nullopt;
-        }
-        const int rowBytes = fit->width * static_cast<int>(size);
-        source.data = std::visit([](const auto& payload) -> const void* { return payload.data(); },
-                                 part.samples);
-        source.bytes = fit->available * size;
-        source.width = rowBytes;
-        source.height = fit->height;
-        source.stride = rowBytes;
-        source.format = GraphicsImagePixelFormat::Mono8;
-        source.conversion = GraphicsImageConversion::Copy;
-        plan.sourceFormat = legacySourceFormat(part);
-        if (size != sizeof(std::uint8_t)) {
-            // Floating samples have no integer image format: bytes publish as raw Mono8.
-            anomalies.note(Reason::UnsupportedFormat, partIndex, fit->width, fit->height,
-                           part.sampleBytes(), static_cast<std::uint64_t>(fit->expected) * size);
-        }
-    }
-    return plan;
+    GraphicsSamplePartSource delivered;
+    delivered.data = std::visit([](const auto& payload) -> const void* { return payload.data(); },
+                                part.samples);
+    delivered.bytes = static_cast<std::size_t>(part.sampleBytes());
+    auto source = builder.addSourceComponent(id, layout, &delivered, 1U, displayName, kResourceGroup);
+    stampCapture(source, frame, camera);
+    return source;
 }
 
-/** Planned range: channels that fit the grid plus every non-sample field. */
-struct PlannedRange {
-    std::size_t partIndex = 0;
-    int width = 0;
-    int height = 0;
-    GraphicsRangeChannel channels = GraphicsRangeChannel::None;
-    RangeFrame fields;
-    const FramePart* rangePart = nullptr;
-    const FramePart* intensityPart = nullptr;
-    const FramePart* confidencePart = nullptr;
-    Fit rangeFit;
-    Fit intensityFit;
-    Fit confidenceFit;
-};
-
-[[nodiscard]] const FramePart* attachChannel(const Frame& frame, const FramePartKind kind, const Fit& grid,
-                                             AnomalyContext& anomalies, Fit& channelFit)
+/** Retain one delivered C4 part as one source component with the reported vendor identity. */
+[[nodiscard]] RetainedSource retainC4Source(GraphicsFrameBuilder& builder, const Frame& frame,
+                                            const std::size_t partIndex,
+                                            const heliotis::DeviceIdentity& camera)
 {
-    const auto index = findPartIndex(frame, kind);
-    if (!index) return nullptr;
-    const FramePart& part = frame.parts[*index];
+    RetainedSource retained;
+    retained.id = resourceId("source", partIndex);
+    const FramePart& part = frame.parts[partIndex];
+    if (part.sampleCount() == 0U) return retained;
+
     const auto fit = fitPart(part);
-    if (!fit) return nullptr;
-    if (part.width != static_cast<std::uint32_t>(grid.width)
-        || part.height != static_cast<std::uint32_t>(grid.height)) {
-        anomalies.note(Reason::InvalidLayout, *index, grid.width, grid.height, part.sampleBytes(),
-                       static_cast<std::uint64_t>(grid.expected) * elementSize(part));
-        return nullptr;
+    GraphicsSampleComponentLayout layout;
+    if (part.reportedPixelFormatCode) {
+        // The C API reports a signed 64-bit value. Retain its full bit pattern.
+        // With no report the optional format stays absent, including when a
+        // vendor label happened to resemble a standard PFNC name.
+        layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Vendor,
+            static_cast<std::uint64_t>(*part.reportedPixelFormatCode),
+            std::nullopt, "Heliotis.C4Hdl"};
     }
-    anomalies.noteFit(part, *index, *fit);
-    channelFit = *fit;
-    return &part;
+    layout.reportedFormatName = part.pixelFormat;
+
+    GraphicsSamplePartLayout sample;
+    sample.reportedFormatName = part.pixelFormat;
+    const std::uint8_t wordBits = holdsBytes(part) ? std::uint8_t{8U}
+        : holdsUint16(part) ? std::uint8_t{16U} : std::uint8_t{64U};
+    const GraphicsSampleType sampleType = holdsDouble(part)
+        ? GraphicsSampleType::Float : GraphicsSampleType::Unsigned;
+    const GraphicsSampleByteOrder nativeOrder = hostByteOrder();
+    const int width = fit ? fit->width : 1;
+    const int height = fit ? fit->height : 1;
+    sample.kind = GraphicsSampleStorageKind::Raster;
+    sample.extent = GraphicsSampleExtent{static_cast<std::uint64_t>(width),
+                                         static_cast<std::uint64_t>(height)};
+    sample.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,
+        static_cast<std::uint64_t>(width) * wordBits};
+    sample.byteOrder = nativeOrder;
+    sample.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+    layout.extent = sample.extent;
+
+    GraphicsChannel channel;
+    channel.role = channelRoleFor(part.kind);
+    channel.type = sampleType;
+    channel.bits = wordBits;
+    GraphicsSamplePosition position;
+    position.part = 0U;
+    position.firstBit = 0U;
+    position.groupStepBits = wordBits;
+    position.groupColumns = 1U;
+    position.rowStepBits = static_cast<std::int64_t>(width) * wordBits;
+    position.wordBits = wordBits;
+    position.byteOrder = nativeOrder;
+    position.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+    channel.position = std::move(position);
+    layout.channels.push_back(std::move(channel));
+    if (!part.reportedDimensions.empty() && part.reportedDimensions[0] > 0)
+        sample.source.reportedWidth = static_cast<std::uint64_t>(part.reportedDimensions[0]);
+    if (part.reportedDimensions.size() > 1U && part.reportedDimensions[1] > 0)
+        sample.source.reportedHeight = static_cast<std::uint64_t>(part.reportedDimensions[1]);
+    layout.parts.push_back(std::move(sample));
+
+    retained.component = addComponent(builder, retained.id, layout, part, frame, camera,
+                                      imageName(part) + " (C4Hdl source)");
+    auto& attributes = retained.component->capture().attributes;
+    if (part.reportedPartIndex) attributes.setInteger("C4Hdl.PartIndex", *part.reportedPartIndex);
+    if (part.reportedGetter == heliotis::FramePartGetter::Uint16)
+        attributes.setText("C4Hdl.Getter", "C4Buf_getDataPartUint16");
+    else if (part.reportedGetter == heliotis::FramePartGetter::Float64)
+        attributes.setText("C4Hdl.Getter", "C4Buf_getDataPartFloat");
+    attributes.setText("C4Hdl.HostSampleStorage", holdsBytes(part) ? "ByteSpan" :
+        (holdsUint16(part) ? "UInt16" : "Float64"));
+    if (std::isfinite(part.sampleScale))
+        attributes.setReal("C4Hdl.EffectiveSampleScale", part.sampleScale);
+    if (!part.name.empty()) attributes.setText("ChunkPartType", part.name);
+    if (!part.reportedDimensions.empty()) {
+        std::string dimensions;
+        for (const auto dimension : part.reportedDimensions) {
+            if (!dimensions.empty()) dimensions += ',';
+            dimensions += std::to_string(dimension);
+        }
+        attributes.setText("C4Hdl.ReportedDimensions", dimensions);
+    }
+    return retained;
 }
 
-[[nodiscard]] std::optional<PlannedRange> planRange(const Frame& frame, AnomalyContext& anomalies)
+/** A second declaration of received bytes as Mono8, without changing them. */
+[[nodiscard]] RetainedSource addMono8Declaration(GraphicsFrameBuilder& builder, const Frame& frame,
+                                                 const std::size_t partIndex, const int width,
+                                                 const int height, const heliotis::DeviceIdentity& camera)
 {
-    const std::optional<std::size_t> typedRangeIndex = findPartIndex(frame, FramePartKind::Range);
-    std::optional<std::size_t> rangeIndex;
-    bool rawPartPreview = true;
-    if (typedRangeIndex && frame.parts[*typedRangeIndex].sampleCount() != 0U) {
-        rangeIndex = typedRangeIndex;
-        rawPartPreview = frame.scan3dGeometry.has_value() && !hasUsableScan3dGeometry(*frame.scan3dGeometry);
-    }
-    if (!rangeIndex) {
-        for (std::size_t index = 0; index < frame.parts.size(); ++index) {
-            if (frame.parts[index].sampleCount() != 0U) {
-                rangeIndex = index;
-                break;
-            }
-        }
-    }
-    if (!rangeIndex) return std::nullopt;
-    if (rangeIndex != typedRangeIndex) rawPartPreview = true;
-    const FramePart& rangePart = frame.parts[*rangeIndex];
-
-    const Fit rangeFit = *fitPart(rangePart);
-    anomalies.noteFit(rangePart, *rangeIndex, rangeFit);
-    rawPartPreview = rawPartPreview || rangeFit.oneRow;
-
-    PlannedRange planned;
-    planned.rangeFit = rangeFit;
-    planned.intensityPart = attachChannel(frame, FramePartKind::Intensity, rangeFit, anomalies,
-                                          planned.intensityFit);
-    planned.confidencePart = attachChannel(frame, FramePartKind::Confidence, rangeFit, anomalies,
-                                           planned.confidenceFit);
-
-    GraphicsRangeChannel channels = GraphicsRangeChannel::None;
-    if (hasInvalidPoints(rangePart, rangeFit)) channels |= GraphicsRangeChannel::ValidMask;
-    if (holdsRawSamples(rangePart)) channels |= GraphicsRangeChannel::RangeRaw;
-    if (planned.intensityPart != nullptr) {
-        channels |= GraphicsRangeChannel::Intensity;
-        if (hasInvalidPoints(*planned.intensityPart, planned.intensityFit)) {
-            channels |= GraphicsRangeChannel::IntensityValidMask;
-        }
-        if (holdsRawSamples(*planned.intensityPart)) channels |= GraphicsRangeChannel::IntensityRaw;
-    }
-    if (planned.confidencePart != nullptr) {
-        channels |= GraphicsRangeChannel::Confidence;
-        if (hasInvalidPoints(*planned.confidencePart, planned.confidenceFit)) {
-            channels |= GraphicsRangeChannel::ConfidenceValidMask;
-        }
-        if (holdsRawSamples(*planned.confidencePart)) channels |= GraphicsRangeChannel::ConfidenceRaw;
-    }
-
-    planned.channels = channels;
-    planned.partIndex = *rangeIndex;
-    planned.width = rangeFit.width;
-    planned.height = rangeFit.height;
-    planned.rangePart = &rangePart;
-
-    RangeFrame& range = planned.fields;
-    const bool hasCalibratedZ = !rawPartPreview && frame.scan3dGeometry.has_value();
-    range.width = rangeFit.width;
-    range.height = rangeFit.height;
-    range.rangeField = fieldDescriptor(rangePart, rawPartPreview ? "Raw Part" : "Range",
-                                       hasCalibratedZ ? MeasurementValueDomain::Calibrated
-                                                      : MeasurementValueDomain::Native);
-    range.rangeBits = graphicsBitDepth(rangePart);
-    range.zScale = 1.0;
-    range.zOffset = 0.0;
-    // Without calibrated X/Y the grid keeps its pixels; do not invent a pitch.
-    range.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
-    if (hasCalibratedZ) {
-        const heliotis::Scan3dGeometry& geometry = *frame.scan3dGeometry;
-        range.lengthUnit = *distanceUnit(geometry.distanceUnit);
-        range.zScale = geometry.zScale;
-        range.zOffset = geometry.zOffset;
-        if (isRectifiedOutput(geometry.outputMode)) {
-            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-            range.xScale = geometry.xScale;
-            range.yScale = geometry.yScale;
-            range.xOffset = geometry.xOffset;
-            range.yOffset = geometry.yOffset;
-        }
-    }
-    range.sensorType = rawPartPreview
-        ? "Heliotis H8 (raw part preview)"
-        : (frame.scan3dGeometry
-               ? (range.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
-                      ? "Heliotis H8 (CalibratedC pixel grid)"
-                      : "Heliotis H8")
-               : "Heliotis H8 (raw range)");
-    range.frameId = frame.frameId;
-    if (planned.intensityPart != nullptr) {
-        range.intensityField = fieldDescriptor(*planned.intensityPart, "Intensity",
-                                               MeasurementValueDomain::Native);
-        range.intensityBits = graphicsBitDepth(*planned.intensityPart);
-    }
-    if (planned.confidencePart != nullptr) {
-        range.confidenceField = fieldDescriptor(*planned.confidencePart, "Confidence",
-                                                MeasurementValueDomain::Native);
-        range.confidenceBits = graphicsBitDepth(*planned.confidencePart);
-    }
-    return planned;
+    RetainedSource derived;
+    derived.id = resourceId("source", partIndex) + ".mono8";
+    const FramePart& part = frame.parts[partIndex];
+    GraphicsSampleComponentLayout layout;
+    layout.standardLayoutFormat = mono8Identity();
+    layout.reportedFormatName = "Mono8";
+    layout.extent = GraphicsSampleExtent{static_cast<std::uint64_t>(width),
+                                         static_cast<std::uint64_t>(height)};
+    GraphicsSamplePartLayout sample;
+    sample.reportedFormatName = "Mono8";
+    sample.kind = GraphicsSampleStorageKind::Raster;
+    sample.extent = layout.extent;
+    sample.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,
+        static_cast<std::uint64_t>(width) * 8U};
+    sample.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    layout.parts.push_back(std::move(sample));
+    derived.component = addComponent(builder, derived.id, layout, part, frame, camera,
+                                     imageName(part) + " (raw Mono8)");
+    return derived;
 }
 
 [[nodiscard]] std::string imageName(const FramePart& part)
@@ -463,76 +378,164 @@ void stampCapture(Resource& resource, const Frame& frame, const heliotis::Device
     }
 }
 
-/** Retain exactly the bytes delivered by the typed C4Hdl getter, not transport bytes.
- * The original vendor identity is not a claim that the array is encoded in PFNC.
- */
-[[nodiscard]] std::optional<std::string> retainC4Source(
-    GraphicsFrameBuilder& builder, const Frame& frame, const std::size_t partIndex,
-    const heliotis::DeviceIdentity& camera)
+/** One image part planned for the builder; typed parts refer to their source, unknown formats get a raw preview. */
+struct ImagePlan {
+    std::size_t partIndex = 0;
+    int width = 0;
+    int height = 0;
+    std::uint8_t significantBits = 0;
+    bool rawMono8 = false;
+};
+
+[[nodiscard]] std::optional<ImagePlan> planPartImage(const FramePart& part, const std::size_t partIndex,
+                                                     AnomalyContext& anomalies)
 {
-    const FramePart& part = frame.parts[partIndex];
-    if (part.sampleCount() == 0U) return std::nullopt;
-
-    GraphicsSampleComponentLayout layout;
-    if (part.reportedPixelFormatCode) {
-        // The C API reports a signed 64-bit value. Retain its full bit pattern.
-        // With no report the optional format stays absent, including when a
-        // vendor label happened to resemble a standard PFNC name.
-        layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Vendor,
-            static_cast<std::uint64_t>(*part.reportedPixelFormatCode),
-            std::nullopt, "Heliotis.C4Hdl"};
+    const auto fit = fitPart(part);
+    if (!fit) {
+        anomalies.note(Reason::MissingData, partIndex,
+                       static_cast<int>((std::min)(std::size_t{part.width}, kIntMax)),
+                       static_cast<int>((std::min)(std::size_t{part.height}, kIntMax)), 0U, 0U);
+        return std::nullopt;
     }
-    layout.reportedFormatName = part.pixelFormat;
+    anomalies.noteFit(part, partIndex, *fit);
 
-    GraphicsSamplePartLayout sample;
-    sample.reportedFormatName = part.pixelFormat;
-    const std::uint16_t one = 1U;
-    const auto nativeOrder = *reinterpret_cast<const std::uint8_t*>(&one) == 1U
-        ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
-    const bool rawBytes = std::holds_alternative<std::vector<std::uint8_t>>(part.samples);
-    // A C4Hdl typed getter gives a host array. Do not infer transport packing,
-    // row padding, a PFNC layout or a physical row stride from its length.
-    sample.kind = rawBytes ? GraphicsSampleStorageKind::Opaque
-                           : GraphicsSampleStorageKind::Array;
-    if (!rawBytes) {
-        sample.extent = GraphicsSampleExtent{part.sampleCount(), std::nullopt};
-        sample.byteOrder = nativeOrder;
-        layout.extent = sample.extent;
-    }
-    if (!part.reportedDimensions.empty() && part.reportedDimensions[0] > 0)
-        sample.source.reportedWidth = static_cast<std::uint64_t>(part.reportedDimensions[0]);
-    if (part.reportedDimensions.size() > 1U && part.reportedDimensions[1] > 0)
-        sample.source.reportedHeight = static_cast<std::uint64_t>(part.reportedDimensions[1]);
-    layout.parts.push_back(std::move(sample));
-
-    GraphicsSamplePartSource delivered;
-    delivered.data = std::visit([](const auto& payload) -> const void* { return payload.data(); },
-                                part.samples);
-    delivered.bytes = static_cast<std::size_t>(part.sampleBytes());
-    const std::string id = resourceId("source", partIndex);
-    auto source = builder.addSourceComponent(id, layout, &delivered, 1U,
-                                             imageName(part) + " (C4Hdl source)", kResourceGroup);
-    stampCapture(source, frame, camera);
-    auto& attributes = source.capture().attributes;
-    if (part.reportedPartIndex) attributes.setInteger("C4Hdl.PartIndex", *part.reportedPartIndex);
-    if (part.reportedGetter == heliotis::FramePartGetter::Uint16)
-        attributes.setText("C4Hdl.Getter", "C4Buf_getDataPartUint16");
-    else if (part.reportedGetter == heliotis::FramePartGetter::Float64)
-        attributes.setText("C4Hdl.Getter", "C4Buf_getDataPartFloat");
-    attributes.setText("C4Hdl.HostSampleStorage", rawBytes ? "ByteSpan" :
-        (holdsRawSamples(part) ? "UInt16" : "Float64"));
-    if (std::isfinite(part.sampleScale))
-        attributes.setReal("C4Hdl.EffectiveSampleScale", part.sampleScale);
-    if (!part.name.empty()) attributes.setText("ChunkPartType", part.name);
-    if (!part.reportedDimensions.empty()) {
-        std::string dimensions;
-        for (const auto dimension : part.reportedDimensions) {
-            if (!dimensions.empty()) dimensions += ',';
-            dimensions += std::to_string(dimension);
+    ImagePlan plan;
+    plan.partIndex = partIndex;
+    plan.width = fit->width;
+    plan.height = fit->height;
+    if (holdsUint16(part)) {
+        if (static_cast<std::size_t>(fit->width) > kIntMax / 2U) {
+            anomalies.note(Reason::SizeLimitExceeded, partIndex, fit->width, fit->height,
+                           part.sampleBytes(), static_cast<std::uint64_t>(fit->expected) * 2U);
+            return std::nullopt;
         }
-        attributes.setText("C4Hdl.ReportedDimensions", dimensions);
+        const std::uint8_t bits = part.bitsPerSample == 0
+            ? std::uint8_t{16}
+            : (std::min)(part.bitsPerSample, std::uint8_t{16});
+        plan.significantBits = bits < 16U ? bits : std::uint8_t{0};
+        return plan;
     }
-    return id;
+
+    const std::size_t size = elementSize(part);
+    if (static_cast<std::size_t>(fit->width) > kIntMax / size) {
+        anomalies.note(Reason::SizeLimitExceeded, partIndex, fit->width, fit->height,
+                       part.sampleBytes(), static_cast<std::uint64_t>(fit->expected) * size);
+        return std::nullopt;
+    }
+    plan.rawMono8 = true;
+    plan.width = fit->width * static_cast<int>(size);
+    plan.height = fit->height;
+    plan.significantBits = 0U;
+    if (size != sizeof(std::uint8_t)) {
+        // Floating samples have no integer image format: derive a raw Mono8 preview.
+        anomalies.note(Reason::UnsupportedFormat, partIndex, fit->width, fit->height,
+                       part.sampleBytes(), static_cast<std::uint64_t>(fit->expected) * size);
+    }
+    return plan;
+}
+
+/** Planned range: attached part ordinals and every non-sample field. */
+struct PlannedRange {
+    std::size_t partIndex = 0;
+    int width = 0;
+    int height = 0;
+    std::optional<std::size_t> intensityIndex;
+    std::optional<std::size_t> confidenceIndex;
+    Fit rangeFit;
+    bool rawPartPreview = false;
+    double zScale = 1.0;
+    double zOffset = 0.0;
+    GraphicsLengthUnit lengthUnit = GraphicsLengthUnit::Unspecified;
+    RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
+    double xScale = 1.0;
+    double yScale = 1.0;
+    double xOffset = 0.0;
+    double yOffset = 0.0;
+    const char* sensorType = "Heliotis H8 (raw range)";
+    MeasurementFieldDescriptor rangeField;
+};
+
+[[nodiscard]] std::optional<std::size_t> attachChannel(const Frame& frame, const FramePartKind kind,
+                                                       const PlannedRange& grid, AnomalyContext& anomalies)
+{
+    const auto index = findPartIndex(frame, kind);
+    if (!index) return std::nullopt;
+    const FramePart& part = frame.parts[*index];
+    const auto fit = fitPart(part);
+    if (!fit) return std::nullopt;
+    if (part.width != static_cast<std::uint32_t>(grid.width)
+        || part.height != static_cast<std::uint32_t>(grid.height)) {
+        anomalies.note(Reason::InvalidLayout, *index, grid.width, grid.height, part.sampleBytes(),
+                       static_cast<std::uint64_t>(grid.rangeFit.expected) * elementSize(part));
+        return std::nullopt;
+    }
+    anomalies.noteFit(part, *index, *fit);
+    return index;
+}
+
+[[nodiscard]] std::optional<PlannedRange> planRange(const Frame& frame, AnomalyContext& anomalies)
+{
+    const std::optional<std::size_t> typedRangeIndex = findPartIndex(frame, FramePartKind::Range);
+    std::optional<std::size_t> rangeIndex;
+    bool rawPartPreview = true;
+    if (typedRangeIndex && frame.parts[*typedRangeIndex].sampleCount() != 0U) {
+        rangeIndex = typedRangeIndex;
+        rawPartPreview = frame.scan3dGeometry.has_value() && !hasUsableScan3dGeometry(*frame.scan3dGeometry);
+    }
+    if (!rangeIndex) {
+        for (std::size_t index = 0; index < frame.parts.size(); ++index) {
+            if (frame.parts[index].sampleCount() != 0U) {
+                rangeIndex = index;
+                break;
+            }
+        }
+    }
+    if (!rangeIndex) return std::nullopt;
+    if (rangeIndex != typedRangeIndex) rawPartPreview = true;
+    const FramePart& rangePart = frame.parts[*rangeIndex];
+
+    const Fit rangeFit = *fitPart(rangePart);
+    anomalies.noteFit(rangePart, *rangeIndex, rangeFit);
+    rawPartPreview = rawPartPreview || rangeFit.oneRow;
+
+    PlannedRange planned;
+    planned.rangeFit = rangeFit;
+    planned.partIndex = *rangeIndex;
+    planned.width = rangeFit.width;
+    planned.height = rangeFit.height;
+    planned.rawPartPreview = rawPartPreview;
+    planned.intensityIndex = attachChannel(frame, FramePartKind::Intensity, planned, anomalies);
+    planned.confidenceIndex = attachChannel(frame, FramePartKind::Confidence, planned, anomalies);
+
+    const bool hasCalibratedZ = !rawPartPreview && frame.scan3dGeometry.has_value();
+    planned.rangeField = fieldDescriptor(rangePart, rawPartPreview ? "Raw Part" : "Range",
+                                         hasCalibratedZ ? MeasurementValueDomain::Calibrated
+                                                        : MeasurementValueDomain::Native);
+    planned.zScale = finiteSampleScale(rangePart);
+    planned.zOffset = 0.0;
+    // Without calibrated X/Y the grid keeps its pixels; do not invent a pitch.
+    planned.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
+    if (hasCalibratedZ) {
+        const heliotis::Scan3dGeometry& geometry = *frame.scan3dGeometry;
+        planned.lengthUnit = *distanceUnit(geometry.distanceUnit);
+        planned.zScale *= geometry.zScale;
+        planned.zOffset = geometry.zOffset;
+        if (isRectifiedOutput(geometry.outputMode)) {
+            planned.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            planned.xScale = geometry.xScale;
+            planned.yScale = geometry.yScale;
+            planned.xOffset = geometry.xOffset;
+            planned.yOffset = geometry.yOffset;
+        }
+    }
+    planned.sensorType = rawPartPreview
+        ? "Heliotis H8 (raw part preview)"
+        : (frame.scan3dGeometry
+               ? (planned.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
+                      ? "Heliotis H8 (CalibratedC pixel grid)"
+                      : "Heliotis H8")
+               : "Heliotis H8 (raw range)");
+    return planned;
 }
 
 void referenceC4Source(GraphicsResourceDescriptor& descriptor,
@@ -610,16 +613,16 @@ FrameConversion convertFrame(const Frame& frame, GraphicsFrameBuilder& builder, 
         bool imagePart = false;
         switch (part.kind) {
         case FramePartKind::Intensity:
-            imagePart = !(rangePlan && rangePlan->intensityPart == &part && !holdsRawSamples(part));
+            imagePart = !(rangePlan && rangePlan->intensityIndex == partIndex && !holdsUint16(part));
             break;
         case FramePartKind::Confidence:
-            imagePart = !(rangePlan && rangePlan->confidencePart == &part);
+            imagePart = !(rangePlan && rangePlan->confidenceIndex == partIndex);
             break;
         case FramePartKind::Range:
-            imagePart = part.sampleCount() != 0U && !(rangePlan && rangePlan->rangePart == &part);
+            imagePart = part.sampleCount() != 0U && !(rangePlan && rangePlan->partIndex == partIndex);
             break;
         case FramePartKind::Unknown:
-            imagePart = !(rangePlan && rangePlan->rangePart == &part);
+            imagePart = !(rangePlan && rangePlan->partIndex == partIndex);
             break;
         }
         if (!imagePart) continue;
@@ -634,9 +637,27 @@ FrameConversion convertFrame(const Frame& frame, GraphicsFrameBuilder& builder, 
     builder.metadata().frameIndex = frame.nativeFrameId;
 
     std::vector<std::optional<std::string>> sourceIds;
+    std::vector<std::optional<GraphicsFrameBuilder::SourceComponent>> sourceHandles;
     sourceIds.reserve(frame.parts.size());
-    for (std::size_t i = 0; i < frame.parts.size(); ++i)
-        sourceIds.push_back(retainC4Source(builder, frame, i, camera));
+    sourceHandles.reserve(frame.parts.size());
+    for (std::size_t i = 0; i < frame.parts.size(); ++i) {
+        RetainedSource retained = retainC4Source(builder, frame, i, camera);
+        if (retained.component) {
+            sourceIds.push_back(retained.id);
+            sourceHandles.push_back(*retained.component);
+        } else {
+            sourceIds.push_back(std::nullopt);
+            sourceHandles.push_back(std::nullopt);
+        }
+    }
+
+    std::vector<std::optional<RetainedSource>> mono8Declarations(frame.parts.size());
+    const auto mono8Id = [&](const std::size_t partIndex, const int width, const int height) -> std::string {
+        if (!mono8Declarations[partIndex]) {
+            mono8Declarations[partIndex] = addMono8Declaration(builder, frame, partIndex, width, height, camera);
+        }
+        return mono8Declarations[partIndex]->id;
+    };
 
     std::vector<GraphicsFrameBuilder::Image> images;
     images.reserve(imagePlans.size());
@@ -650,64 +671,62 @@ FrameConversion convertFrame(const Frame& frame, GraphicsFrameBuilder& builder, 
         }
         if (duplicates > 1) name += " " + std::to_string(imageOrdinal + 1);
         ++imageOrdinal;
-        auto image = builder.addImage(resourceId("image", plan.partIndex), plan.source, name, kResourceGroup);
-        image->sourceFormat = plan.sourceFormat;
-        image->bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(image->pixelFormat);
-        image->frameSequence = frame.sequence;
-        stampCapture(image, frame, camera);
-        referenceC4Source(image.descriptor(), sourceIds[plan.partIndex]);
-        images.push_back(image);
+        if (!plan.rawMono8) {
+            auto image = builder.addImage(resourceId("image", plan.partIndex),
+                                          *sourceHandles[plan.partIndex], name, kResourceGroup);
+            image->significantBits = plan.significantBits;
+            stampCapture(image, frame, camera);
+            referenceC4Source(image.descriptor(), sourceIds[plan.partIndex]);
+            images.push_back(image);
+        } else {
+            (void)mono8Id(plan.partIndex, plan.width, plan.height);
+            auto image = builder.addImage(resourceId("image", plan.partIndex),
+                                          *mono8Declarations[plan.partIndex]->component, name, kResourceGroup);
+            stampCapture(image, frame, camera);
+            referenceC4Source(image.descriptor(), sourceIds[plan.partIndex]);
+            images.push_back(image);
+        }
     }
 
-    std::optional<GraphicsFrameBuilder::Range> rangeResource;
     if (rangePlan) {
+        const std::string rangeChannelId = *sourceIds[rangePlan->partIndex];
         auto range = builder.addRange(resourceId("range", rangePlan->partIndex), rangePlan->width,
-                                      rangePlan->height, rangePlan->channels, "Range", kResourceGroup);
+                                      rangePlan->height, "Range", kResourceGroup);
         RangeFrame& fields = *range;
-        fields = rangePlan->fields;
+        fields.lengthUnit = rangePlan->lengthUnit;
+        fields.z.samples = {rangeChannelId, 0U};
+        fields.z.scale = rangePlan->zScale;
+        fields.z.offset = rangePlan->zOffset;
+        fields.xyCoordinateMode = rangePlan->xyCoordinateMode;
+        fields.xScale = rangePlan->xScale;
+        fields.yScale = rangePlan->yScale;
+        fields.xOffset = rangePlan->xOffset;
+        fields.yOffset = rangePlan->yOffset;
+        fields.rangeField = rangePlan->rangeField;
+        fields.sensorType = rangePlan->sensorType;
+        fields.frameId = frame.frameId;
+        if (rangePlan->intensityIndex) {
+            const FramePart& intensityPart = frame.parts[*rangePlan->intensityIndex];
+            const std::string intensityChannelId = *sourceIds[*rangePlan->intensityIndex];
+            fields.intensity.samples = {intensityChannelId, 0U};
+            fields.intensity.scale = finiteSampleScale(intensityPart);
+            fields.intensity.offset = 0.0;
+            fields.intensityField = fieldDescriptor(intensityPart, "Intensity", MeasurementValueDomain::Native);
+        }
+        if (rangePlan->confidenceIndex) {
+            const FramePart& confidencePart = frame.parts[*rangePlan->confidenceIndex];
+            const std::string confidenceChannelId = *sourceIds[*rangePlan->confidenceIndex];
+            fields.confidence.samples = {confidenceChannelId, 0U};
+            fields.confidence.scale = finiteSampleScale(confidencePart);
+            fields.confidence.offset = 0.0;
+            fields.confidenceField = fieldDescriptor(confidencePart, "Confidence", MeasurementValueDomain::Native);
+        }
         stampCapture(range, frame, camera);
         referenceC4Source(range.descriptor(), sourceIds[rangePlan->partIndex]);
-        if (rangePlan->intensityPart != nullptr)
-            referenceC4Source(range.descriptor(),
-                sourceIds[static_cast<std::size_t>(rangePlan->intensityPart - frame.parts.data())]);
-        if (rangePlan->confidencePart != nullptr)
-            referenceC4Source(range.descriptor(),
-                sourceIds[static_cast<std::size_t>(rangePlan->confidencePart - frame.parts.data())]);
-        rangeResource = range;
-    }
-
-    if (rangeResource) {
-        const GraphicsRangeChannel channels = rangePlan->channels;
-        const auto has = [channels](const GraphicsRangeChannel channel) {
-            return hasGraphicsRangeChannel(channels, channel);
-        };
-        writeConvertedSamples(*rangePlan->rangePart, rangePlan->rangeFit, rangeResource->z(),
-                              has(GraphicsRangeChannel::ValidMask) ? rangeResource->validMask() : nullptr);
-        if (has(GraphicsRangeChannel::RangeRaw)) {
-            writeRawSamples(*rangePlan->rangePart, rangePlan->rangeFit, rangeResource->rangeRaw());
-        }
-        if (rangePlan->intensityPart != nullptr) {
-            writeConvertedSamples(*rangePlan->intensityPart, rangePlan->intensityFit,
-                                  rangeResource->intensity(),
-                                  has(GraphicsRangeChannel::IntensityValidMask)
-                                      ? rangeResource->intensityValidMask()
-                                      : nullptr);
-            if (has(GraphicsRangeChannel::IntensityRaw)) {
-                writeRawSamples(*rangePlan->intensityPart, rangePlan->intensityFit,
-                                rangeResource->intensityRaw());
-            }
-        }
-        if (rangePlan->confidencePart != nullptr) {
-            writeConvertedSamples(*rangePlan->confidencePart, rangePlan->confidenceFit,
-                                  rangeResource->confidence(),
-                                  has(GraphicsRangeChannel::ConfidenceValidMask)
-                                      ? rangeResource->confidenceValidMask()
-                                      : nullptr);
-            if (has(GraphicsRangeChannel::ConfidenceRaw)) {
-                writeRawSamples(*rangePlan->confidencePart, rangePlan->confidenceFit,
-                                rangeResource->confidenceRaw());
-            }
-        }
+        if (rangePlan->intensityIndex)
+            referenceC4Source(range.descriptor(), sourceIds[*rangePlan->intensityIndex]);
+        if (rangePlan->confidenceIndex)
+            referenceC4Source(range.descriptor(), sourceIds[*rangePlan->confidenceIndex]);
     }
 
     outcome.frame = builder.publish();

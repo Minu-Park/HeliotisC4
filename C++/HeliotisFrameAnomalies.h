@@ -55,7 +55,7 @@ struct HeliotisRangeRejection {
     std::uint64_t frameSequence = 0;
     std::uint64_t readableBytes = 0;
     std::uint64_t requiredBytes = 0;
-    /** Destination bytes calculated by GraphicsRangeFrameWriter, even on refusal. */
+    /** Destination bytes recorded for a refused range, when the host reports one. */
     std::uint64_t requestedStorageBytes = 0;
     /** Resources assembled from the same input, independent of the affected range. */
     bool imageRetained = false;

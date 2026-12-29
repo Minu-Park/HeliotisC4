@@ -18,17 +18,17 @@ struct FrameConversion {
 };
 
 /**
- * Fits one copied C4 frame into the builder and publishes it.
+ * Adds one source component per delivered C4 part and refers resources to it.
  *
  * Device data is never rejected for looking wrong: a short part keeps its
- * declared shape with a zero-filled tail that the range masks mark invalid,
- * extra samples are ignored, a part
- * whose shape differs from the range grid publishes as its own image, and an
- * unknown format can produce a derived raw Mono8 preview. The source retains
- * the C4Hdl-returned host bytes and any reported format, not inferred transport
- * bytes. Only a frame without any usable part, or a builder error, produces no
- * frame. All add*() calls happen
- * before samples are touched, so the builder asks for memory exactly once.
+ * declared extent and its missing samples are invalid, extra samples stay in
+ * the component without joining the grid, a part whose shape differs from the
+ * range grid publishes as its own image, and an unknown format can produce a
+ * derived raw Mono8 preview of the same bytes. The original source component
+ * retains the C4Hdl-returned host bytes and reported vendor identity. Only a
+ * frame without any usable part, or a builder error, produces no frame. All
+ * add*() calls happen before samples are touched, so the builder asks for
+ * memory exactly once.
  */
 [[nodiscard]] FrameConversion convertFrame(const Frame& frame, GraphicsFrameBuilder& builder,
                                            const DeviceIdentity& camera = {});
