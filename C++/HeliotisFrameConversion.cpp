@@ -197,10 +197,10 @@ struct AnomalyContext {
     switch (kind) {
     case FramePartKind::Intensity: return GraphicsChannelRole::Intensity;
     case FramePartKind::Confidence: return GraphicsChannelRole::Confidence;
-    case FramePartKind::Range:
+    case FramePartKind::Range: return GraphicsChannelRole::CoordinateC;
     case FramePartKind::Unknown: break;
     }
-    return GraphicsChannelRole::CoordinateC;
+    return GraphicsChannelRole::Unknown;
 }
 
 [[nodiscard]] std::string imageName(const FramePart& part);

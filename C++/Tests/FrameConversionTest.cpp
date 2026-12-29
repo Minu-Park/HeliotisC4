@@ -276,7 +276,7 @@ int main()
             const unsigned expectedHeight = i == 3U ? 1U : 2U;
             const GraphicsChannelRole expectedRole = i == 0U ? GraphicsChannelRole::CoordinateC
                 : i == 1U ? GraphicsChannelRole::Intensity
-                : i == 2U ? GraphicsChannelRole::Confidence : GraphicsChannelRole::CoordinateC;
+                : i == 2U ? GraphicsChannelRole::Confidence : GraphicsChannelRole::Unknown;
             if (!check(layout.channels.size() == 1U
                            && channel.type == (unsigned16 || unsigned8 ? GraphicsSampleType::Unsigned
                                                                        : GraphicsSampleType::Float)
