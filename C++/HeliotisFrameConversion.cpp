@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <string>
@@ -94,6 +95,29 @@ struct Fit {
     fit.available = (std::min)(count, fit.expected);
     return fit;
 }
+
+/** Bytes of the samples that a part declares, and how many of them arrived. */
+struct Delivery {
+    std::uint64_t received = 0;
+    std::uint64_t expected = 0;
+
+    void add(const FramePart& part) noexcept
+    {
+        const auto fit = fitPart(part);
+        if (!fit) return;
+        received += static_cast<std::uint64_t>(fit->available) * elementSize(part);
+        expected += static_cast<std::uint64_t>(fit->expected) * elementSize(part);
+    }
+
+    /** Sets the attributes that the Plugin SDK defines for an incomplete frame, unless everything arrived. */
+    void mark(GraphicsCaptureInfo& capture) const
+    {
+        if (received >= expected) return;
+        capture.attributes.setBoolean("incomplete", true);
+        capture.attributes.setInteger("receivedBytes", static_cast<std::int64_t>(received), "B");
+        capture.attributes.setInteger("expectedBytes", static_cast<std::int64_t>(expected), "B");
+    }
+};
 
 /** Fixed-capacity deviation recorder; recording never allocates past the record. */
 struct AnomalyContext {
@@ -206,7 +230,8 @@ struct AnomalyContext {
 [[nodiscard]] std::string imageName(const FramePart& part);
 
 template <typename Resource>
-void stampCapture(const Resource& resource, const Frame& frame, const heliotis::DeviceIdentity& camera);
+void stampCapture(const Resource& resource, const Frame& frame, const heliotis::DeviceIdentity& camera,
+                  std::initializer_list<std::optional<std::size_t>> parts);
 
 /** Retain one delivered C4 part with samples as one source component with the reported vendor identity. */
 [[nodiscard]] GraphicsFrameBuilder::SourceComponent retainC4Source(
@@ -263,7 +288,7 @@ void stampCapture(const Resource& resource, const Frame& frame, const heliotis::
     delivered.bytes = static_cast<std::size_t>(part.sampleBytes());
     const auto source = builder.addSourceComponent(resourceId("source", partIndex), layout, &delivered, 1U,
                                                    imageName(part) + " (C4Hdl source)", kResourceGroup);
-    stampCapture(source, frame, camera);
+    stampCapture(source, frame, camera, {partIndex});
     auto& attributes = source.capture().attributes;
     if (part.reportedPartIndex) attributes.setInteger("C4Hdl.PartIndex", *part.reportedPartIndex);
     if (part.reportedGetter == heliotis::FramePartGetter::Uint16)
@@ -298,11 +323,16 @@ void stampCapture(const Resource& resource, const Frame& frame, const heliotis::
     return "Raw Part";
 }
 
-/** Device-reported facts of this capture, on every resource. */
+/** Device-reported facts of this capture, on every resource, and what is missing of the @p parts that it shows. */
 template <typename Resource>
-void stampCapture(const Resource& resource, const Frame& frame, const heliotis::DeviceIdentity& camera)
+void stampCapture(const Resource& resource, const Frame& frame, const heliotis::DeviceIdentity& camera,
+                  const std::initializer_list<std::optional<std::size_t>> parts)
 {
     GraphicsCaptureInfo& capture = resource.capture();
+    Delivery delivery;
+    for (const auto& part : parts)
+        if (part) delivery.add(frame.parts[*part]);
+    delivery.mark(capture);
     capture.camera.vendor = camera.vendor;
     capture.camera.model = camera.model;
     capture.camera.serialNumber = camera.serialNumber;
@@ -555,7 +585,7 @@ FrameConversion convertFrame(const Frame& frame, GraphicsFrameBuilder& builder, 
         const auto image = builder.addImage(resourceId("image", plan.partIndex), *sources[plan.partIndex],
                                             name, kResourceGroup);
         image->significantBits = plan.significantBits;
-        stampCapture(image, frame, camera);
+        stampCapture(image, frame, camera, {plan.partIndex});
     }
 
     if (rangePlan) {
@@ -586,7 +616,8 @@ FrameConversion convertFrame(const Frame& frame, GraphicsFrameBuilder& builder, 
             fields.confidence.scale = finiteSampleScale(confidencePart);
             fields.confidenceField = fieldDescriptor(confidencePart, "Confidence", MeasurementValueDomain::Native);
         }
-        stampCapture(range, frame, camera);
+        stampCapture(range, frame, camera,
+                     {rangePlan->partIndex, rangePlan->intensityIndex, rangePlan->confidenceIndex});
     }
 
     outcome.frame = builder.publish();

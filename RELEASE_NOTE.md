@@ -4,6 +4,8 @@
 
 - Deliver the original C4 samples and let images and the Range refer to them. Values stay 8-bit, 16-bit or double, with the sample scale as calibration. 8-bit intensity is no longer saturated, a floating-point part is shown as a floating-point image, and samples missing from a truncated part are invalid without a mask of their own.
 
+- Mark a truncated part, and the images and the Range that show it, in the capture information (`incomplete`, `receivedBytes`, `expectedBytes`), as the other plugins do. The frame is still shown.
+
 - Give each frame the number of the device (`ChunkFrameID`) instead of a number counted by Playground.
 
 - Report a device that stops answering as lost, also while a Live waits for an external trigger. The vendor library has no such notice, so the device's timestamp register is read every two seconds.

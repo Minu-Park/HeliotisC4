@@ -52,6 +52,19 @@ bool check(const bool condition, const char* message)
     return nullptr;
 }
 
+/** Whether a resource says that @p received of @p expected bytes arrived, or without them that nothing is missing. */
+template <typename Resource>
+[[nodiscard]] bool isMarked(const Resource& resource, const std::int64_t received = 0, const std::int64_t expected = 0)
+{
+    const auto& attributes = resource.descriptor.capture.attributes;
+    const auto* const mark = attributes.find("incomplete");
+    const auto* const arrived = attributes.find("receivedBytes");
+    const auto* const whole = attributes.find("expectedBytes");
+    if (expected == 0) return !mark && !arrived && !whole;
+    return mark && mark->type == GraphicsAttributeType::Boolean && mark->integer == 1 && arrived
+        && arrived->integer == received && arrived->unit == "B" && whole && whole->integer == expected && whole->unit == "B";
+}
+
 [[nodiscard]] const GraphicsSampleComponentResource* sourceOfChannel(const GraphicsFrame& frame,
                                                                      const GraphicsChannelRef& reference)
 {
@@ -603,6 +616,19 @@ int main()
         return 1;
     }
 
+    const GraphicsFrame& shortFrame = shortResult.frame.value();
+    if (!check(isMarked(*sourceById(shortFrame, "source.0:0.0"), 24, 32) && isMarked(*sourceById(shortFrame, "source.0:0.1"))
+                   && isMarked(shortFrame.images().front()) && isMarked(shortFrame.ranges().front(), 32, 40),
+               "A short range part must mark its source and the Range, but not a complete image.")) {
+        return 1;
+    }
+    const auto complete = convert(input);
+    if (!check(isMarked(complete.frame.value().ranges().front()) && isMarked(complete.frame.value().images().front())
+                   && isMarked(*sourceById(complete.frame.value(), "source.0:0.0")),
+               "A complete frame must have no mark.")) {
+        return 1;
+    }
+
     auto auxiliaryFailure = input;
     auxiliaryFailure.parts.push_back({heliotis::FramePartKind::Confidence, "Confidence", "Mono16", 2, 2, 16,
                                       std::vector<std::uint16_t>{1U, 2U, 3U}});
@@ -623,6 +649,11 @@ int main()
                       && exact(storedAt(retained.frame.value(), retainedRange->confidence, 0, 1), 3.0)
                       && exact(storedAt(retained.frame.value(), retainedRange->z, 0, 0), 1.5),
                   "A short auxiliary channel must publish its missing tail as invalid with every other part.")
+        || !check(isMarked(*sourceById(retained.frame.value(), "source.0:0.2"), 6, 8)
+                      && isMarked(*sourceById(retained.frame.value(), "source.0:0.0"))
+                      && isMarked(retained.frame.value().ranges().front(), 46, 48)
+                      && isMarked(retained.frame.value().images().front()),
+                  "A short confidence part must mark its source and the Range that shows it.")
         || !check(!retainedRange->confidence.validity && !retainedRange->z.validity
                       && !storedAt(retained.frame.value(), retainedRange->confidence, 1, 1)
                       && !physicalAt(retained.frame.value(), retainedRange->confidence, 1, 1),
@@ -650,6 +681,9 @@ int main()
                        && exact(imageStored(result, result.images().front(), 0, 1), 30.0)
                        && !imageStored(result, result.images().front(), 1, 1),
                    "A short Mono16 image must publish at its declared size with missing samples.")
+            || !check(isMarked(result.images().front(), 6, 8) && isMarked(*sourceById(result, "source.0:0.1"), 6, 8)
+                          && isMarked(*sourceById(result, "source.0:0.0")) && isMarked(result.ranges().front(), 14, 16),
+                      "A short intensity part must mark its image and the Range that shows it.")
             || !check(shortImage.anomalies.count == 1U
                           && shortImage.anomalies.entries[0].reason == Reason::TruncatedData
                           && shortImage.anomalies.entries[0].affectedPart == 1U
@@ -675,6 +709,7 @@ int main()
                        && rangeSource->payload.partBytes.at(0).data()[8] == 99U
                        && rangeSource->payload.partBytes.at(0).data()[10] == 98U,
                    "A range with extra samples must publish at its declared shape and keep extra bytes.")
+            || !check(isMarked(result.ranges().front()) && isMarked(*rangeSource), "Extra samples are not missing.")
             || !check(excess.anomalies.count == 1U
                           && excess.anomalies.entries[0].reason == Reason::InvalidLayout
                           && excess.anomalies.entries[0].readableBytes == 12U
