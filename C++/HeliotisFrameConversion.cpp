@@ -330,8 +330,9 @@ void stampCapture(const Resource& resource, const Frame& frame, const heliotis::
 {
     GraphicsCaptureInfo& capture = resource.capture();
     Delivery delivery;
-    for (const auto& part : parts)
-        if (part) delivery.add(frame.parts[*part]);
+    // One part can be the heights and a channel of the same Range. Its bytes arrived only once.
+    for (auto part = parts.begin(); part != parts.end(); ++part)
+        if (*part && std::find(parts.begin(), part, *part) == part) delivery.add(frame.parts[**part]);
     delivery.mark(capture);
     capture.camera.vendor = camera.vendor;
     capture.camera.model = camera.model;

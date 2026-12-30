@@ -671,6 +671,24 @@ int main()
     };
 
     {
+        // Without heights the Range shows the intensity, once as its Z and once as its channel.
+        auto intensityOnly = base;
+        intensityOnly.parts.erase(intensityOnly.parts.begin());
+        std::get<std::vector<std::uint16_t>>(intensityOnly.parts.front().samples).resize(3);
+        const auto shown = convert(intensityOnly);
+        const auto& result = shown.frame.value();
+        if (!check(result.ranges().size() == 1U && result.images().size() == 1U
+                       && sourceOfChannel(result, result.ranges().front().payload.z.samples)
+                           == sourceOfChannel(result, result.ranges().front().payload.intensity.samples),
+                   "A frame with only an intensity part must show it as Z and as intensity of the Range.")
+            || !check(isMarked(result.sourceComponents().front(), 6, 8) && isMarked(result.images().front(), 6, 8)
+                          && isMarked(result.ranges().front(), 6, 8),
+                      "A part that a Range uses twice must count once.")) {
+            return 1;
+        }
+    }
+
+    {
         auto shortImageInput = base;
         std::get<std::vector<std::uint16_t>>(shortImageInput.parts.at(1).samples).resize(3);
         const auto shortImage = convert(shortImageInput);
