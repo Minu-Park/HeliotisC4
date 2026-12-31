@@ -591,6 +591,26 @@ int main()
     };
     input.scan3dGeometry = heliotis::Scan3dGeometry{"RectifiedC", "um", 2.0, 3.0, 0.5, 100.0, 200.0, -10.0};
 
+    // A scale of 0 would turn all heights into one value. It is no calibration, so the codes are shown.
+    for (const int scale : {0, 1, 2, 3}) {
+        auto zeroScale = input;
+        auto& geometry = *zeroScale.scan3dGeometry;
+        (scale == 0 ? zeroScale.parts.front().sampleScale
+             : scale == 1 ? geometry.xScale : scale == 2 ? geometry.yScale : geometry.zScale) = 0.0;
+        zeroScale.parts.at(1).sampleScale = 0.0;
+        const auto unscaled = convert(zeroScale);
+        const RangeFrame* unscaledRange = rangeOf(unscaled);
+        if (!check(unscaledRange != nullptr
+                       && unscaledRange->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
+                       && unscaledRange->lengthUnit == GraphicsLengthUnit::Unspecified
+                       && unscaledRange->rangeField.domain == MeasurementValueDomain::Native
+                       && exact(physicalAt(unscaled.frame.value(), unscaledRange->z, 1, 0), 2.5)
+                       && exact(physicalAt(unscaled.frame.value(), unscaledRange->intensity, 1, 0), 20.0),
+                   "A scale of zero must leave the codes without a calibration.")) {
+            return 1;
+        }
+    }
+
     auto shortRange = input;
     std::get<std::vector<double>>(shortRange.parts.front().samples).pop_back();
     const auto shortResult = convert(shortRange);

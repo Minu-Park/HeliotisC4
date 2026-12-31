@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Treat a scale of 0, of the samples or of a Scan3d axis, as no calibration, like a scale that is not a number. The heights stay the codes of the device on the pixel grid. Before, all of them became one value.
+
 - Deliver the original C4 samples and let images and the Range refer to them. Values stay 8-bit, 16-bit or double, with the sample scale as calibration. 8-bit intensity is no longer saturated, a floating-point part is shown as a floating-point image, and samples missing from a truncated part are invalid without a mask of their own.
 
 - Mark a truncated part, and the images and the Range that show it, in the capture information (`incomplete`, `receivedBytes`, `expectedBytes`), as the other plugins do. The frame is still shown.
