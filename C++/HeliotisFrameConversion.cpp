@@ -326,6 +326,31 @@ void stampCapture(const Resource& resource, const Frame& frame, const heliotis::
     return "Raw Part";
 }
 
+/** Retain captured Scan3d chunk values, not a composed per-resource calibration. */
+void stampScan3dFacts(GraphicsAttributeList& attributes, const heliotis::Scan3dGeometry& geometry)
+{
+    if (!geometry.outputMode.empty())
+        attributes.setText("C4Hdl.ChunkScan3dOutputMode", geometry.outputMode);
+    if (!geometry.distanceUnit.empty())
+        attributes.setText("C4Hdl.ChunkScan3dDistanceUnit", geometry.distanceUnit);
+
+    // The captured distance-unit label above is retained verbatim, including
+    // unsupported labels. Finite reported zeros are facts, not inferred pitch.
+    const auto report = [&attributes](const char* name, const double value) {
+        if (std::isfinite(value)) attributes.setReal(name, value);
+    };
+    report("C4Hdl.ChunkScan3dCoordinateC.Scale", geometry.zScale);
+    report("C4Hdl.ChunkScan3dCoordinateC.Offset", geometry.zOffset);
+    // readScan3dGeometry only reads A/B in RectifiedC. CalibratedC must
+    // never publish the defaults or old values as newly reported axes.
+    if (isRectifiedOutput(geometry.outputMode)) {
+        report("C4Hdl.ChunkScan3dCoordinateA.Scale", geometry.xScale);
+        report("C4Hdl.ChunkScan3dCoordinateA.Offset", geometry.xOffset);
+        report("C4Hdl.ChunkScan3dCoordinateB.Scale", geometry.yScale);
+        report("C4Hdl.ChunkScan3dCoordinateB.Offset", geometry.yOffset);
+    }
+}
+
 /** Device-reported facts of this capture, on every resource, and what is missing of the @p parts that it shows. */
 template <typename Resource>
 void stampCapture(const Resource& resource, const Frame& frame, const heliotis::DeviceIdentity& camera,
@@ -340,6 +365,7 @@ void stampCapture(const Resource& resource, const Frame& frame, const heliotis::
     capture.camera.vendor = camera.vendor;
     capture.camera.model = camera.model;
     capture.camera.serialNumber = camera.serialNumber;
+    if (frame.scan3dGeometry) stampScan3dFacts(capture.attributes, *frame.scan3dGeometry);
     if (frame.timestampNs) {
         capture.time.ticks = *frame.timestampNs;
         capture.time.ticksPerSecond = 1000000000ULL;

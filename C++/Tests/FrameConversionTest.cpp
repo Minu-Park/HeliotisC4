@@ -90,6 +90,46 @@ template <typename Resource>
     return frame.read(image.payload.channels.front()).value(column, row);
 }
 
+// The reported chunks are capture facts, never the composed Range transform.
+[[nodiscard]] bool scan3dFacts(const GraphicsCaptureInfo& capture,
+                               const std::optional<heliotis::Scan3dGeometry>& geometry)
+{
+    const auto& attrs = capture.attributes;
+    const auto matchesText = [&](const char* name, const std::string& expected) {
+        const auto* entry = attrs.find(name);
+        return expected.empty() ? !entry : entry && entry->type == GraphicsAttributeType::Text
+            && entry->text == expected;
+    };
+    const auto matchesReal = [&](const char* name, bool reported, double expected) {
+        const auto* entry = attrs.find(name);
+        return !reported || !std::isfinite(expected) ? !entry
+            : entry && entry->type == GraphicsAttributeType::Real && entry->real == expected;
+    };
+    const heliotis::Scan3dGeometry empty;
+    const auto& g = geometry ? *geometry : empty;
+    const bool rectified = geometry && g.outputMode == "RectifiedC";
+    return matchesText("C4Hdl.ChunkScan3dOutputMode", g.outputMode)
+        && matchesText("C4Hdl.ChunkScan3dDistanceUnit", g.distanceUnit)
+        && matchesReal("C4Hdl.ChunkScan3dCoordinateC.Scale", geometry.has_value(), g.zScale)
+        && matchesReal("C4Hdl.ChunkScan3dCoordinateC.Offset", geometry.has_value(), g.zOffset)
+        && matchesReal("C4Hdl.ChunkScan3dCoordinateA.Scale", rectified, g.xScale)
+        && matchesReal("C4Hdl.ChunkScan3dCoordinateA.Offset", rectified, g.xOffset)
+        && matchesReal("C4Hdl.ChunkScan3dCoordinateB.Scale", rectified, g.yScale)
+        && matchesReal("C4Hdl.ChunkScan3dCoordinateB.Offset", rectified, g.yOffset);
+}
+
+[[nodiscard]] bool scan3dFactsOnAll(const GraphicsFrame& frame,
+                                    const std::optional<heliotis::Scan3dGeometry>& geometry)
+{
+    for (const auto& source : frame.sourceComponents())
+        if (!scan3dFacts(source.descriptor.capture, geometry)) return false;
+    for (const auto& image : frame.images())
+        if (!scan3dFacts(image.descriptor.capture, geometry)) return false;
+    for (const auto& range : frame.ranges())
+        if (!scan3dFacts(range.descriptor.capture, geometry)) return false;
+    return true;
+}
+
 namespace gfd = graphics_frame_detail;
 
 /** A borrowed allocation that keeps the test buffer alive elsewhere. */
@@ -218,6 +258,36 @@ int main()
                    && exact(imageStored(published, intensityImage, 1, 1), 40.0),
                "The intensity image must refer to the unscaled source samples."))
         return 1;
+
+    // A non-unit stored-part scale must remain independent of the reported
+    // C chunk scale. The reported zero offset remains present; A/B facts
+    // are meaningful only in RectifiedC, even if a caller retains old values.
+    {
+        auto calibrated = frame;
+        calibrated.parts[0].sampleScale = 2.0;
+        calibrated.scan3dGeometry->zOffset = 0.0;
+        for (const auto* mode : {"RectifiedC", "CalibratedC"}) {
+            calibrated.scan3dGeometry->outputMode = mode;
+            const auto conversion = convert(calibrated);
+            const auto* r = rangeOf(conversion);
+            const auto* source = r ? sourceOfChannel(conversion.frame.value(), r->z.samples) : nullptr;
+            const auto* partScale = source
+                ? source->descriptor.capture.attributes.find("C4Hdl.EffectiveSampleScale") : nullptr;
+            if (!check(r && scan3dFactsOnAll(conversion.frame.value(), calibrated.scan3dGeometry)
+                           && partScale && partScale->type == GraphicsAttributeType::Real
+                           && partScale->real == 2.0 && r->z.scale == 1.0 && r->z.offset == 0.0
+                           && exact(storedAt(conversion.frame.value(), r->z, 1, 1), 4.5)
+                           && exact(physicalAt(conversion.frame.value(), r->z, 1, 1), 4.5),
+                       "Preserve independent reported geometry without changing effective calibration.")) return 1;
+        }
+        calibrated.scan3dGeometry.reset();
+        const auto absent = convert(calibrated);
+        const auto* r = rangeOf(absent);
+        if (!check(r && scan3dFactsOnAll(absent.frame.value(), std::nullopt)
+                       && r->rangeField.domain == MeasurementValueDomain::Native
+                       && r->z.scale == 2.0,
+                   "Missing geometry must remain absent and preserve native fallback.")) return 1;
+    }
 
     // The C4Hdl typed getter exposes host samples, not confirmed original
     // transport packing. A numeric value resembling PFNC is still a vendor
@@ -438,8 +508,9 @@ int main()
     if (!check(invalidRange != nullptr
                    && invalidRange->rangeField.domain == MeasurementValueDomain::Native
                    && invalidRange->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
-                   && invalidRange->canDeriveSurface(),
-               "Invalid Scan3d geometry must fall back to a pixel-grid height map.")) {
+                   && invalidRange->canDeriveSurface()
+                   && scan3dFactsOnAll(invalidScene.frame.value(), frame.scan3dGeometry),
+               "Unsupported reported units must remain raw capture facts while geometry falls back.")) {
         return 1;
     }
 
