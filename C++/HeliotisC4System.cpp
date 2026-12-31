@@ -864,8 +864,7 @@ bool readScan3dGeometry(const C4_BUFFER buffer, Scan3dGeometry* geometry, std::s
             }
             return false;
         }
-        // With a scale of 0 every sample would have the same value, so it is no calibration.
-        if (!std::isfinite(*axis.scale) || *axis.scale == 0.0 || !std::isfinite(*axis.offset)) {
+        if (!partfit::isUsableScale(*axis.scale) || !std::isfinite(*axis.offset)) {
             if (errorMessage) *errorMessage = "C4Utility returned invalid Scan3d chunk geometry for "
                 + std::string(axis.selector) + ".";
             return false;
@@ -2673,14 +2672,11 @@ bool HeliotisC4Device::copyFrame(
         double fixedPointScale = 1.0;
         if (sampleStorage == SampleStorage::Uint16
             && C4Buf_readFloat(buffer, "ChunkPartFixpointScaling", &fixedPointScale) == C4HDL_ERR_SUCCESS) {
-            if (!std::isfinite(fixedPointScale) || fixedPointScale == 0.0) {
-                if (partKind == FramePartKind::Range) {
-                    log("Preserving typed Range part [index=" + std::to_string(partIndex)
-                        + "] as an uncalibrated raw preview because ChunkPartFixpointScaling is zero or not finite.", true);
-                    partKind = FramePartKind::Unknown;
-                }
-                fixedPointScale = 1.0;
+            if (!partfit::isUsableScale(fixedPointScale) && partKind == FramePartKind::Range) {
+                log("Showing the Range part [index=" + std::to_string(partIndex)
+                    + "] without a calibration because ChunkPartFixpointScaling is zero or not finite.", true);
             }
+            fixedPointScale = partfit::sampleScale(fixedPointScale);
         }
 
         std::vector<std::uint16_t> words;

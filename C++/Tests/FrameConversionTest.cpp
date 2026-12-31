@@ -1,4 +1,5 @@
 #include "HeliotisFrameConversion.h"
+#include "Internal/HeliotisPartFit.h"
 
 #include <algorithm>
 #include <array>
@@ -607,6 +608,29 @@ int main()
                        && exact(physicalAt(unscaled.frame.value(), unscaledRange->z, 1, 0), 2.5)
                        && exact(physicalAt(unscaled.frame.value(), unscaledRange->intensity, 1, 0), 20.0),
                    "A scale of zero must leave the codes without a calibration.")) {
+            return 1;
+        }
+    }
+
+    // Without a scale, the Range part still gives the heights, also behind another part.
+    for (const double reported : {0.0, std::numeric_limits<double>::quiet_NaN()}) {
+        heliotis::Frame intensityFirst;
+        intensityFirst.parts = {
+            {heliotis::FramePartKind::Intensity, "Intensity", "Mono16", 2, 1, 16, std::vector<std::uint16_t>{10U, 20U}},
+            {heliotis::FramePartKind::Range, "Range", "Mono16", 2, 1, 16, std::vector<std::uint16_t>{3U, 4U}},
+        };
+        for (auto& part : intensityFirst.parts) part.sampleScale = heliotis::partfit::sampleScale(reported);
+        intensityFirst.scan3dGeometry = input.scan3dGeometry;
+        const auto ordered = convert(intensityFirst);
+        const RangeFrame* orderedRange = rangeOf(ordered);
+        if (!check(orderedRange != nullptr && ordered.frame.value().ranges().size() == 1U
+                       && orderedRange->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
+                       && orderedRange->lengthUnit == GraphicsLengthUnit::Unspecified
+                       && orderedRange->rangeField.domain == MeasurementValueDomain::Native
+                       && exact(physicalAt(ordered.frame.value(), orderedRange->z, 0, 0), 3.0)
+                       && exact(physicalAt(ordered.frame.value(), orderedRange->z, 1, 0), 4.0)
+                       && exact(physicalAt(ordered.frame.value(), orderedRange->intensity, 1, 0), 20.0),
+                   "A Range part without a scale must keep its role.")) {
             return 1;
         }
     }

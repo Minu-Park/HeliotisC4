@@ -1,4 +1,5 @@
 #include "HeliotisFrameConversion.h"
+#include "Internal/HeliotisPartFit.h"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@ namespace {
 using heliotis::Frame;
 using heliotis::FramePart;
 using heliotis::FramePartKind;
+using heliotis::partfit::isUsableScale;
 using Reason = heliotis::HeliotisRangeRejection::Reason;
 
 // One source and one region, so every resource forms one cohort.
@@ -200,12 +202,6 @@ struct AnomalyContext {
     return lowerCase(outputMode) == "rectifiedc";
 }
 
-/** A scale of 0 would give every sample the same value, so it is no calibration. */
-[[nodiscard]] bool isUsableScale(const double scale) noexcept
-{
-    return std::isfinite(scale) && scale != 0.0;
-}
-
 [[nodiscard]] bool hasUsableScan3dGeometry(const heliotis::Scan3dGeometry& geometry) noexcept
 {
     if (!distanceUnit(geometry.distanceUnit).has_value() || !isUsableScale(geometry.zScale)
@@ -304,7 +300,7 @@ void stampCapture(const Resource& resource, const Frame& frame, const heliotis::
         attributes.setText("C4Hdl.Getter", "C4Buf_getDataPartFloat");
     attributes.setText("C4Hdl.HostSampleStorage", holdsBytes(part) ? "ByteSpan" :
         (holdsUint16(part) ? "UInt16" : "Float64"));
-    if (std::isfinite(part.sampleScale))
+    if (isUsableScale(part.sampleScale))
         attributes.setReal("C4Hdl.EffectiveSampleScale", part.sampleScale);
     if (!part.name.empty()) attributes.setText("ChunkPartType", part.name);
     if (!part.reportedDimensions.empty()) {
