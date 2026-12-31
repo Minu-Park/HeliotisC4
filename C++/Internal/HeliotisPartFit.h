@@ -14,6 +14,7 @@
 #include "HeliotisC4.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -21,6 +22,18 @@
 #include <vector>
 
 namespace heliotis::partfit {
+
+/** Whether a scale is a calibration. A scale of 0 is none, because every sample would have the same value. */
+[[nodiscard]] inline bool isUsableScale(const double scale) noexcept
+{
+    return std::isfinite(scale) && scale != 0.0;
+}
+
+/** The scale that a part keeps for a reported one. The part keeps its role either way. */
+[[nodiscard]] inline double sampleScale(const double reported) noexcept
+{
+    return isUsableScale(reported) ? reported : 0.0;
+}
 
 /** How the delivered sample count relates to the declared shape. */
 enum class ShapeOutcome {

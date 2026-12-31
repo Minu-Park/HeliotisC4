@@ -1,4 +1,5 @@
 #include "HeliotisFrameConversion.h"
+#include "Internal/HeliotisPartFit.h"
 
 #include <algorithm>
 #include <array>
@@ -590,6 +591,49 @@ int main()
          std::vector<std::uint16_t>{10U, 20U, 30U, 40U}},
     };
     input.scan3dGeometry = heliotis::Scan3dGeometry{"RectifiedC", "um", 2.0, 3.0, 0.5, 100.0, 200.0, -10.0};
+
+    // A scale of 0 would turn all heights into one value. It is no calibration, so the codes are shown.
+    for (const int scale : {0, 1, 2, 3}) {
+        auto zeroScale = input;
+        auto& geometry = *zeroScale.scan3dGeometry;
+        (scale == 0 ? zeroScale.parts.front().sampleScale
+             : scale == 1 ? geometry.xScale : scale == 2 ? geometry.yScale : geometry.zScale) = 0.0;
+        zeroScale.parts.at(1).sampleScale = 0.0;
+        const auto unscaled = convert(zeroScale);
+        const RangeFrame* unscaledRange = rangeOf(unscaled);
+        if (!check(unscaledRange != nullptr
+                       && unscaledRange->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
+                       && unscaledRange->lengthUnit == GraphicsLengthUnit::Unspecified
+                       && unscaledRange->rangeField.domain == MeasurementValueDomain::Native
+                       && exact(physicalAt(unscaled.frame.value(), unscaledRange->z, 1, 0), 2.5)
+                       && exact(physicalAt(unscaled.frame.value(), unscaledRange->intensity, 1, 0), 20.0),
+                   "A scale of zero must leave the codes without a calibration.")) {
+            return 1;
+        }
+    }
+
+    // Without a scale, the Range part still gives the heights, also behind another part.
+    for (const double reported : {0.0, std::numeric_limits<double>::quiet_NaN()}) {
+        heliotis::Frame intensityFirst;
+        intensityFirst.parts = {
+            {heliotis::FramePartKind::Intensity, "Intensity", "Mono16", 2, 1, 16, std::vector<std::uint16_t>{10U, 20U}},
+            {heliotis::FramePartKind::Range, "Range", "Mono16", 2, 1, 16, std::vector<std::uint16_t>{3U, 4U}},
+        };
+        for (auto& part : intensityFirst.parts) part.sampleScale = heliotis::partfit::sampleScale(reported);
+        intensityFirst.scan3dGeometry = input.scan3dGeometry;
+        const auto ordered = convert(intensityFirst);
+        const RangeFrame* orderedRange = rangeOf(ordered);
+        if (!check(orderedRange != nullptr && ordered.frame.value().ranges().size() == 1U
+                       && orderedRange->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
+                       && orderedRange->lengthUnit == GraphicsLengthUnit::Unspecified
+                       && orderedRange->rangeField.domain == MeasurementValueDomain::Native
+                       && exact(physicalAt(ordered.frame.value(), orderedRange->z, 0, 0), 3.0)
+                       && exact(physicalAt(ordered.frame.value(), orderedRange->z, 1, 0), 4.0)
+                       && exact(physicalAt(ordered.frame.value(), orderedRange->intensity, 1, 0), 20.0),
+                   "A Range part without a scale must keep its role.")) {
+            return 1;
+        }
+    }
 
     auto shortRange = input;
     std::get<std::vector<double>>(shortRange.parts.front().samples).pop_back();

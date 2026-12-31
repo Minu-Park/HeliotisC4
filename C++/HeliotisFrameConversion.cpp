@@ -1,4 +1,5 @@
 #include "HeliotisFrameConversion.h"
+#include "Internal/HeliotisPartFit.h"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@ namespace {
 using heliotis::Frame;
 using heliotis::FramePart;
 using heliotis::FramePartKind;
+using heliotis::partfit::isUsableScale;
 using Reason = heliotis::HeliotisRangeRejection::Reason;
 
 // One source and one region, so every resource forms one cohort.
@@ -202,18 +204,19 @@ struct AnomalyContext {
 
 [[nodiscard]] bool hasUsableScan3dGeometry(const heliotis::Scan3dGeometry& geometry) noexcept
 {
-    if (!distanceUnit(geometry.distanceUnit).has_value() || !std::isfinite(geometry.zScale)
+    if (!distanceUnit(geometry.distanceUnit).has_value() || !isUsableScale(geometry.zScale)
         || !std::isfinite(geometry.zOffset)) {
         return false;
     }
     return !isRectifiedOutput(geometry.outputMode)
-        || (std::isfinite(geometry.xScale) && std::isfinite(geometry.yScale)
+        || (isUsableScale(geometry.xScale) && isUsableScale(geometry.yScale)
             && std::isfinite(geometry.xOffset) && std::isfinite(geometry.yOffset));
 }
 
-[[nodiscard]] double finiteSampleScale(const FramePart& part) noexcept
+/** The scale of the stored codes, or 1 if the device gave none that can be used. */
+[[nodiscard]] double usableSampleScale(const FramePart& part) noexcept
 {
-    return std::isfinite(part.sampleScale) ? part.sampleScale : 1.0;
+    return isUsableScale(part.sampleScale) ? part.sampleScale : 1.0;
 }
 
 [[nodiscard]] GraphicsChannelRole channelRoleFor(const FramePartKind kind) noexcept
@@ -297,7 +300,7 @@ void stampCapture(const Resource& resource, const Frame& frame, const heliotis::
         attributes.setText("C4Hdl.Getter", "C4Buf_getDataPartFloat");
     attributes.setText("C4Hdl.HostSampleStorage", holdsBytes(part) ? "ByteSpan" :
         (holdsUint16(part) ? "UInt16" : "Float64"));
-    if (std::isfinite(part.sampleScale))
+    if (isUsableScale(part.sampleScale))
         attributes.setReal("C4Hdl.EffectiveSampleScale", part.sampleScale);
     if (!part.name.empty()) attributes.setText("ChunkPartType", part.name);
     if (!part.reportedDimensions.empty()) {
@@ -426,7 +429,8 @@ struct PlannedRange {
     bool rawPartPreview = true;
     if (typedRangeIndex && frame.parts[*typedRangeIndex].sampleCount() != 0U) {
         rangeIndex = typedRangeIndex;
-        rawPartPreview = frame.scan3dGeometry.has_value() && !hasUsableScan3dGeometry(*frame.scan3dGeometry);
+        rawPartPreview = !isUsableScale(frame.parts[*rangeIndex].sampleScale)
+            || (frame.scan3dGeometry.has_value() && !hasUsableScan3dGeometry(*frame.scan3dGeometry));
     }
     if (!rangeIndex) {
         for (std::size_t index = 0; index < frame.parts.size(); ++index) {
@@ -457,7 +461,7 @@ struct PlannedRange {
     planned.rangeField = fieldDescriptor(rangePart, rawPartPreview ? "Raw Part" : "Range",
                                          hasCalibratedZ ? MeasurementValueDomain::Calibrated
                                                         : MeasurementValueDomain::Native);
-    planned.zScale = finiteSampleScale(rangePart);
+    planned.zScale = usableSampleScale(rangePart);
     planned.zOffset = 0.0;
     // Without calibrated X/Y the grid keeps its pixels; do not invent a pitch.
     planned.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
@@ -608,13 +612,13 @@ FrameConversion convertFrame(const Frame& frame, GraphicsFrameBuilder& builder, 
         if (rangePlan->intensityIndex) {
             const FramePart& intensityPart = frame.parts[*rangePlan->intensityIndex];
             fields.intensity.samples = sources[*rangePlan->intensityIndex]->channel(0U);
-            fields.intensity.scale = finiteSampleScale(intensityPart);
+            fields.intensity.scale = usableSampleScale(intensityPart);
             fields.intensityField = fieldDescriptor(intensityPart, "Intensity", MeasurementValueDomain::Native);
         }
         if (rangePlan->confidenceIndex) {
             const FramePart& confidencePart = frame.parts[*rangePlan->confidenceIndex];
             fields.confidence.samples = sources[*rangePlan->confidenceIndex]->channel(0U);
-            fields.confidence.scale = finiteSampleScale(confidencePart);
+            fields.confidence.scale = usableSampleScale(confidencePart);
             fields.confidenceField = fieldDescriptor(confidencePart, "Confidence", MeasurementValueDomain::Native);
         }
         stampCapture(range, frame, camera,

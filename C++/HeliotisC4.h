@@ -97,6 +97,7 @@ struct FramePart {
     std::uint32_t height = 0;
     std::uint8_t bitsPerSample = 0;
     std::variant<std::vector<std::uint16_t>, std::vector<double>, std::vector<std::uint8_t>> samples;
+    /** From a stored code to a value. 0 if the device reported none that can be used; the codes have no calibration then. */
     double sampleScale = 1.0;
     // Facts reported by C4Hdl before fitting the part. No PFNC namespace is
     // implied by the numeric value or the vendor's format name.

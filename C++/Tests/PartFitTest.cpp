@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -104,6 +105,13 @@ int main()
             "A raw-byte part reports its byte count.");
     frame.parts.front().samples = std::vector<double>{1.0, 2.0};
     require(frame.parts.front().sampleBytes() == 16U, "A floating part reports eight bytes per sample.");
+
+    // A scale that is no calibration is kept as 0, so that the conversion can tell it from a scale of 1.
+    require(heliotis::partfit::sampleScale(0.5) == 0.5 && heliotis::partfit::sampleScale(-2.0) == -2.0 && heliotis::partfit::sampleScale(1.0) == 1.0,
+            "A usable scale is kept.");
+    require(heliotis::partfit::sampleScale(0.0) == 0.0 && heliotis::partfit::sampleScale(std::numeric_limits<double>::infinity()) == 0.0
+                && heliotis::partfit::sampleScale(std::numeric_limits<double>::quiet_NaN()) == 0.0,
+            "A scale that is zero or not finite is no calibration.");
 
     return failures == 0 ? 0 : 1;
 }
