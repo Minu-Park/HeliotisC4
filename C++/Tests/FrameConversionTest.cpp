@@ -1,5 +1,6 @@
 #include "HeliotisFrameConversion.h"
 #include "Internal/HeliotisPartFit.h"
+#include "Internal/HeliotisScan3dGeometry.h"
 
 #include <algorithm>
 #include <array>
@@ -128,6 +129,31 @@ template <typename Resource>
     for (const auto& range : frame.ranges())
         if (!scan3dFacts(range.descriptor.capture, geometry)) return false;
     return true;
+}
+
+// Vendor-neutral mock uses the acquisition reader itself, not a hand-built
+// geometry passed straight to the adapter. It can reject a selector separately.
+[[nodiscard]] std::optional<heliotis::Scan3dGeometry> capturedGeometry(
+    const heliotis::Scan3dGeometry& reported, std::string_view unavailableAxis = {})
+{
+    std::string_view selected;
+    return heliotis::scan3d::readReportedGeometry(
+        [&](std::string_view name) -> std::optional<std::string> {
+            const auto& text = name == "ChunkScan3dDistanceUnit" ? reported.distanceUnit : reported.outputMode;
+            return text.empty() ? std::nullopt : std::optional<std::string>(text);
+        },
+        [&](std::string_view axis) {
+            if (axis == unavailableAxis) return false;
+            selected = axis;
+            return true;
+        },
+        [&](std::string_view name) -> std::optional<double> {
+            const bool scale = name == "ChunkScan3dCoordinateScale";
+            const double value = selected == "CoordinateA" ? (scale ? reported.xScale : reported.xOffset)
+                : selected == "CoordinateB" ? (scale ? reported.yScale : reported.yOffset)
+                : (scale ? reported.zScale : reported.zOffset);
+            return std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
+        });
 }
 
 namespace gfd = graphics_frame_detail;
@@ -287,6 +313,79 @@ int main()
                        && r->rangeField.domain == MeasurementValueDomain::Native
                        && r->z.scale == 2.0,
                    "Missing geometry must remain absent and preserve native fallback.")) return 1;
+    }
+
+    // One missing chunk must not discard other independently reported facts.
+    {
+        auto captured = frame;
+        const heliotis::Scan3dGeometry complete{"RectifiedC", "um", 2.0, 3.0, 0.5, 0.0, 200.0, 0.0};
+        const double absent = std::numeric_limits<double>::quiet_NaN();
+        for (int missing = 0; missing < 9; ++missing) {
+            auto reported = complete;
+            switch (missing) {
+            case 0: reported.outputMode.clear(); break;
+            case 1: reported.distanceUnit.clear(); break;
+            case 2: reported.zScale = absent; break;
+            case 3: reported.zOffset = absent; break;
+            case 4: reported.xScale = absent; break;
+            case 5: reported.xOffset = absent; break;
+            case 6: reported.yScale = absent; break;
+            case 7: reported.yOffset = absent; break;
+            case 8: break; // Complete control.
+            }
+            captured.scan3dGeometry = capturedGeometry(reported);
+            const auto conversion = convert(captured);
+            const auto* r = rangeOf(conversion);
+            if (!check(captured.scan3dGeometry && r
+                           && scan3dFactsOnAll(conversion.frame.value(), reported),
+                       "Independently observed Scan3d chunks survive the acquisition reader and adapter.")) return 1;
+            const bool ready = missing == 8;
+            if (!check(r->rangeField.domain == (ready ? MeasurementValueDomain::Calibrated
+                                                      : MeasurementValueDomain::Native)
+                           && r->lengthUnit == (ready ? GraphicsLengthUnit::Micrometer
+                                                      : GraphicsLengthUnit::Unspecified)
+                           && r->xyCoordinateMode == (ready ? RangeFrameXYCoordinateMode::UniformPhysical
+                                                           : RangeFrameXYCoordinateMode::PixelGrid)
+                           && exact(storedAt(conversion.frame.value(), r->z, 1, 1), 4.5),
+                       "Only complete reported geometry can claim calibrated coordinates.")) return 1;
+        }
+        // Failed selector A must not read the previous C as A, nor hide B.
+        captured.scan3dGeometry = capturedGeometry(complete, "CoordinateA");
+        auto withoutA = complete;
+        withoutA.xScale = withoutA.xOffset = absent;
+        const auto rejectedAxis = convert(captured);
+        if (!check(captured.scan3dGeometry && rejectedAxis.frame
+                       && scan3dFactsOnAll(rejectedAxis.frame.value(), withoutA)
+                       && rangeOf(rejectedAxis)->rangeField.domain == MeasurementValueDomain::Native,
+                   "Failed axis selection must not fabricate reports or block another axis.")) return 1;
+        auto scalar = complete;
+        scalar.outputMode = "CalibratedC";
+        captured.scan3dGeometry = capturedGeometry(scalar);
+        const auto calibrated = convert(captured);
+        if (!check(calibrated.frame && scan3dFactsOnAll(calibrated.frame.value(), scalar)
+                       && rangeOf(calibrated)->rangeField.domain == MeasurementValueDomain::Calibrated
+                       && rangeOf(calibrated)->usesPixelGridXY(),
+                   "CalibratedC keeps no A/B reports and retains the pixel grid.")) return 1;
+        // A reported zero scale is still a capture fact, but not a transform.
+        auto zeroScale = scalar;
+        zeroScale.zScale = 0.0;
+        captured.scan3dGeometry = capturedGeometry(zeroScale);
+        const auto invalidScale = convert(captured);
+        if (!check(invalidScale.frame && scan3dFactsOnAll(invalidScale.frame.value(), zeroScale)
+                       && rangeOf(invalidScale)->rangeField.domain == MeasurementValueDomain::Native,
+                   "A genuinely reported zero scale remains present without claiming calibration.")) return 1;
+        auto unknownMode = scalar;
+        unknownMode.outputMode = "VendorMode";
+        captured.scan3dGeometry = capturedGeometry(unknownMode);
+        const auto unsupportedMode = convert(captured);
+        if (!check(unsupportedMode.frame && scan3dFactsOnAll(unsupportedMode.frame.value(), unknownMode)
+                       && rangeOf(unsupportedMode)->rangeField.domain == MeasurementValueDomain::Native,
+                   "A reported unsupported mode remains raw, not a calibrated C map.")) return 1;
+        captured.scan3dGeometry = capturedGeometry(heliotis::Scan3dGeometry{});
+        const auto unreported = convert(captured);
+        if (!check(!captured.scan3dGeometry && unreported.frame
+                       && scan3dFactsOnAll(unreported.frame.value(), std::nullopt),
+                   "A capture with no reported facts remains absent.")) return 1;
     }
 
     // The C4Hdl typed getter exposes host samples, not confirmed original
