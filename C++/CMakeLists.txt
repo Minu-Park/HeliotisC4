@@ -4,6 +4,7 @@ add_library(heliotis_c4_core STATIC
     Internal/HeliotisAcquisitionPolicy.h
     Internal/HeliotisPanelAccess.h
     Internal/HeliotisPartFit.h
+    Internal/HeliotisScan3dGeometry.h
     Internal/HeliotisConnectionWatch.h
     HeliotisFrameAnomalies.h
     Internal/C4UtilitySdkRuntime.cpp

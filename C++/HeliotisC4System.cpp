@@ -3,6 +3,7 @@
 #include "Internal/HeliotisConnectionWatch.h"
 #include "Internal/HeliotisPanelAccess.h"
 #include "Internal/HeliotisPartFit.h"
+#include "Internal/HeliotisScan3dGeometry.h"
 #include "Internal/HeliotisFeatureFloat.h"
 #include "Internal/C4UtilitySdkRuntime.h"
 
@@ -839,54 +840,35 @@ bool readBufferString(const C4_BUFFER buffer, const char* name, std::string* val
     return true;
 }
 
-bool readScan3dGeometry(const C4_BUFFER buffer, Scan3dGeometry* geometry, std::string* errorMessage)
+std::optional<Scan3dGeometry> readScan3dGeometry(const C4_BUFFER buffer, std::string* errorMessage)
 {
-    if (!buffer || !geometry) return false;
-
-    Scan3dGeometry copied;
-    if (!readBufferString(buffer, "ChunkScan3dDistanceUnit", &copied.distanceUnit, errorMessage)
-        || !readBufferString(buffer, "ChunkScan3dOutputMode", &copied.outputMode, errorMessage)) {
-        return false;
-    }
-
-    struct AxisValues {
-        const char* selector;
-        double* scale;
-        double* offset;
+    if (!buffer) return std::nullopt;
+    const auto note = [errorMessage](std::string reason) {
+        if (errorMessage && errorMessage->empty()) *errorMessage = std::move(reason);
     };
-    const auto readAxis = [buffer, errorMessage](const AxisValues& axis) {
-        if (C4Buf_writeString(buffer, "ChunkScan3dCoordinateSelector", axis.selector) != C4HDL_ERR_SUCCESS
-            || C4Buf_readFloat(buffer, "ChunkScan3dCoordinateScale", axis.scale) != C4HDL_ERR_SUCCESS
-            || C4Buf_readFloat(buffer, "ChunkScan3dCoordinateOffset", axis.offset) != C4HDL_ERR_SUCCESS) {
-            if (errorMessage) {
-                *errorMessage = "C4Utility buffer is missing Scan3d chunk geometry for "
-                    + std::string(axis.selector) + ".";
+    const char* selectedAxis = nullptr;
+    return scan3d::readReportedGeometry(
+        [buffer, &note](const char* name) -> std::optional<std::string> {
+            std::string value;
+            std::string error;
+            if (readBufferString(buffer, name, &value, &error)) return value;
+            note(std::move(error));
+            return std::nullopt;
+        },
+        [buffer, &note, &selectedAxis](const char* axis) {
+            if (C4Buf_writeString(buffer, "ChunkScan3dCoordinateSelector", axis) == C4HDL_ERR_SUCCESS) {
+                selectedAxis = axis;
+                return true;
             }
+            note("C4Utility could not select Scan3d chunk geometry for " + std::string(axis) + ".");
             return false;
-        }
-        if (!partfit::isUsableScale(*axis.scale) || !std::isfinite(*axis.offset)) {
-            if (errorMessage) *errorMessage = "C4Utility returned invalid Scan3d chunk geometry for "
-                + std::string(axis.selector) + ".";
-            return false;
-        }
-        return true;
-    };
-
-    const AxisValues coordinateC{"CoordinateC", &copied.zScale, &copied.zOffset};
-    if (!readAxis(coordinateC)) return false;
-
-    const std::string outputMode = lowerCase(copied.outputMode);
-    if (outputMode == "rectifiedc") {
-        const AxisValues coordinateA{"CoordinateA", &copied.xScale, &copied.xOffset};
-        const AxisValues coordinateB{"CoordinateB", &copied.yScale, &copied.yOffset};
-        if (!readAxis(coordinateA) || !readAxis(coordinateB)) return false;
-    } else if (outputMode != "calibratedc") {
-        if (errorMessage) *errorMessage = "C4Utility returned an unsupported Scan3d output mode: " + copied.outputMode;
-        return false;
-    }
-
-    *geometry = std::move(copied);
-    return true;
+        },
+        [buffer, &note, &selectedAxis](const char* name) -> std::optional<double> {
+            double value = 0.0;
+            if (C4Buf_readFloat(buffer, name, &value) == C4HDL_ERR_SUCCESS && std::isfinite(value)) return value;
+            note("C4Utility buffer has no usable " + std::string(name) + " for " + selectedAxis + ".");
+            return std::nullopt;
+        });
 }
 
 std::string readFeatureValue(const C4_FEATUREINFO feature, const FeatureType type)
@@ -2511,14 +2493,12 @@ bool HeliotisC4Device::copyFrame(
     // h8SurfSimple requires only multipart identity chunks.  Geometry chunks
     // are optional: preserve them when the device emits them, but never reject
     // an otherwise valid payload because they are absent.
-    Scan3dGeometry scan3dGeometry;
     std::string scan3dGeometryError;
-    const bool hasScan3dGeometry = readScan3dGeometry(
-        buffer, &scan3dGeometry, &scan3dGeometryError);
-    if (!hasScan3dGeometry) {
-        log("C4Utility frame has no complete Scan3d geometry metadata: "
+    auto scan3dGeometry = readScan3dGeometry(buffer, &scan3dGeometryError);
+    if (!scan3dGeometry || !scan3d::hasUsableGeometry(*scan3dGeometry)) {
+        log("C4Utility frame has no complete usable Scan3d geometry metadata: "
             + (scan3dGeometryError.empty()
-                ? std::string("the optional geometry chunks are unavailable")
+                ? std::string("the optional geometry chunks are unavailable or unusable")
                 : scan3dGeometryError)
             + ". Range capture remains valid, but physical grid reconstruction is unavailable.", true);
     }
@@ -2766,9 +2746,7 @@ bool HeliotisC4Device::copyFrame(
         }
         return false;
     }
-    if (hasScan3dGeometry) {
-        copied.scan3dGeometry = std::move(scan3dGeometry);
-    }
+    copied.scan3dGeometry = std::move(scan3dGeometry);
     *frame = std::move(copied);
     return true;
 }

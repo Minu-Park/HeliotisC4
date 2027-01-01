@@ -143,9 +143,11 @@ struct FramePart {
     }
 };
 
-// Deep-owned Scan3d chunk metadata for an H8 Surface part.  The values use
-// the unit named by distanceUnit and transform a sample as value * scale +
-// offset.  RectifiedC supplies a uniform A/B grid; CalibratedC does not.
+// Independently reported Scan3d chunks for an H8 Surface part. Empty labels and
+// NaN numeric values mean unreported; a finite zero is a reported value.
+// A complete usable geometry transforms the sample as value * scale + offset.
+// RectifiedC supplies a uniform A/B grid; CalibratedC does not. Partial geometry
+// only describes the capture, not a usable physical coordinate mapping.
 struct Scan3dGeometry {
     std::string outputMode;
     std::string distanceUnit;

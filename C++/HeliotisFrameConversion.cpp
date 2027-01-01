@@ -1,5 +1,6 @@
 #include "HeliotisFrameConversion.h"
 #include "Internal/HeliotisPartFit.h"
+#include "Internal/HeliotisScan3dGeometry.h"
 
 #include <algorithm>
 #include <array>
@@ -197,21 +198,7 @@ struct AnomalyContext {
     return std::nullopt;
 }
 
-[[nodiscard]] bool isRectifiedOutput(const std::string& outputMode) noexcept
-{
-    return lowerCase(outputMode) == "rectifiedc";
-}
-
-[[nodiscard]] bool hasUsableScan3dGeometry(const heliotis::Scan3dGeometry& geometry) noexcept
-{
-    if (!distanceUnit(geometry.distanceUnit).has_value() || !isUsableScale(geometry.zScale)
-        || !std::isfinite(geometry.zOffset)) {
-        return false;
-    }
-    return !isRectifiedOutput(geometry.outputMode)
-        || (isUsableScale(geometry.xScale) && isUsableScale(geometry.yScale)
-            && std::isfinite(geometry.xOffset) && std::isfinite(geometry.yOffset));
-}
+using heliotis::scan3d::isRectifiedOutput;
 
 /** The scale of the stored codes, or 1 if the device gave none that can be used. */
 [[nodiscard]] double usableSampleScale(const FramePart& part) noexcept
@@ -456,7 +443,7 @@ struct PlannedRange {
     if (typedRangeIndex && frame.parts[*typedRangeIndex].sampleCount() != 0U) {
         rangeIndex = typedRangeIndex;
         rawPartPreview = !isUsableScale(frame.parts[*rangeIndex].sampleScale)
-            || (frame.scan3dGeometry.has_value() && !hasUsableScan3dGeometry(*frame.scan3dGeometry));
+            || (frame.scan3dGeometry.has_value() && !heliotis::scan3d::hasUsableGeometry(*frame.scan3dGeometry));
     }
     if (!rangeIndex) {
         for (std::size_t index = 0; index < frame.parts.size(); ++index) {
