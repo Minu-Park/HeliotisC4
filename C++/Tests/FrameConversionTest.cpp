@@ -318,6 +318,8 @@ int main()
     // One missing chunk must not discard other independently reported facts.
     {
         auto captured = frame;
+        // Exercise the fallback field name, not only an explicit vendor part name.
+        captured.parts[0].name.clear();
         const heliotis::Scan3dGeometry complete{"RectifiedC", "um", 2.0, 3.0, 0.5, 0.0, 200.0, 0.0};
         const double absent = std::numeric_limits<double>::quiet_NaN();
         for (int missing = 0; missing < 9; ++missing) {
@@ -346,8 +348,10 @@ int main()
                                                       : GraphicsLengthUnit::Unspecified)
                            && r->xyCoordinateMode == (ready ? RangeFrameXYCoordinateMode::UniformPhysical
                                                            : RangeFrameXYCoordinateMode::PixelGrid)
+                           && r->rangeField.displayName == "Range"
+                           && r->sensorType == (ready ? "Heliotis H8" : "Heliotis H8 (raw range)")
                            && exact(storedAt(conversion.frame.value(), r->z, 1, 1), 4.5),
-                       "Only complete reported geometry can claim calibrated coordinates.")) return 1;
+                       "Only complete reported geometry can claim calibrated coordinates; typed Range identity is independent.")) return 1;
         }
         // Failed selector A must not read the previous C as A, nor hide B.
         captured.scan3dGeometry = capturedGeometry(complete, "CoordinateA");
@@ -356,7 +360,9 @@ int main()
         const auto rejectedAxis = convert(captured);
         if (!check(captured.scan3dGeometry && rejectedAxis.frame
                        && scan3dFactsOnAll(rejectedAxis.frame.value(), withoutA)
-                       && rangeOf(rejectedAxis)->rangeField.domain == MeasurementValueDomain::Native,
+                       && rangeOf(rejectedAxis)->rangeField.domain == MeasurementValueDomain::Native
+                       && rangeOf(rejectedAxis)->rangeField.displayName == "Range"
+                       && rangeOf(rejectedAxis)->sensorType == "Heliotis H8 (raw range)",
                    "Failed axis selection must not fabricate reports or block another axis.")) return 1;
         auto scalar = complete;
         scalar.outputMode = "CalibratedC";
@@ -364,7 +370,9 @@ int main()
         const auto calibrated = convert(captured);
         if (!check(calibrated.frame && scan3dFactsOnAll(calibrated.frame.value(), scalar)
                        && rangeOf(calibrated)->rangeField.domain == MeasurementValueDomain::Calibrated
-                       && rangeOf(calibrated)->usesPixelGridXY(),
+                       && rangeOf(calibrated)->usesPixelGridXY()
+                       && rangeOf(calibrated)->rangeField.displayName == "Range"
+                       && rangeOf(calibrated)->sensorType == "Heliotis H8 (CalibratedC pixel grid)",
                    "CalibratedC keeps no A/B reports and retains the pixel grid.")) return 1;
         // A reported zero scale is still a capture fact, but not a transform.
         auto zeroScale = scalar;
@@ -372,19 +380,25 @@ int main()
         captured.scan3dGeometry = capturedGeometry(zeroScale);
         const auto invalidScale = convert(captured);
         if (!check(invalidScale.frame && scan3dFactsOnAll(invalidScale.frame.value(), zeroScale)
-                       && rangeOf(invalidScale)->rangeField.domain == MeasurementValueDomain::Native,
+                       && rangeOf(invalidScale)->rangeField.domain == MeasurementValueDomain::Native
+                       && rangeOf(invalidScale)->rangeField.displayName == "Range"
+                       && rangeOf(invalidScale)->sensorType == "Heliotis H8 (raw range)",
                    "A genuinely reported zero scale remains present without claiming calibration.")) return 1;
         auto unknownMode = scalar;
         unknownMode.outputMode = "VendorMode";
         captured.scan3dGeometry = capturedGeometry(unknownMode);
         const auto unsupportedMode = convert(captured);
         if (!check(unsupportedMode.frame && scan3dFactsOnAll(unsupportedMode.frame.value(), unknownMode)
-                       && rangeOf(unsupportedMode)->rangeField.domain == MeasurementValueDomain::Native,
+                       && rangeOf(unsupportedMode)->rangeField.domain == MeasurementValueDomain::Native
+                       && rangeOf(unsupportedMode)->rangeField.displayName == "Range"
+                       && rangeOf(unsupportedMode)->sensorType == "Heliotis H8 (raw range)",
                    "A reported unsupported mode remains raw, not a calibrated C map.")) return 1;
         captured.scan3dGeometry = capturedGeometry(heliotis::Scan3dGeometry{});
         const auto unreported = convert(captured);
         if (!check(!captured.scan3dGeometry && unreported.frame
-                       && scan3dFactsOnAll(unreported.frame.value(), std::nullopt),
+                       && scan3dFactsOnAll(unreported.frame.value(), std::nullopt)
+                       && rangeOf(unreported)->rangeField.displayName == "Range"
+                       && rangeOf(unreported)->sensorType == "Heliotis H8 (raw range)",
                    "A capture with no reported facts remains absent.")) return 1;
     }
 
@@ -621,6 +635,7 @@ int main()
     const RangeFrame* rawPreviewRange = rangeOf(rawPreview);
     if (!check(rawPreviewRange != nullptr
                    && rawPreviewRange->rangeField.displayName == "Raw Part"
+                   && rawPreviewRange->sensorType == "Heliotis H8 (raw part preview)"
                    && rawPreviewRange->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
                    && rawPreviewRange->canDeriveSurface()
                    && near(physicalAt(rawPreview.frame.value(), rawPreviewRange->z, 0, 1), 33.0),
@@ -775,6 +790,9 @@ int main()
                        && unscaledRange->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
                        && unscaledRange->lengthUnit == GraphicsLengthUnit::Unspecified
                        && unscaledRange->rangeField.domain == MeasurementValueDomain::Native
+                       && unscaledRange->rangeField.displayName == "Range"
+                       && unscaledRange->sensorType == (scale == 0 ? "Heliotis H8 (raw part preview)"
+                                                                  : "Heliotis H8 (raw range)")
                        && exact(physicalAt(unscaled.frame.value(), unscaledRange->z, 1, 0), 2.5)
                        && exact(physicalAt(unscaled.frame.value(), unscaledRange->intensity, 1, 0), 20.0),
                    "A scale of zero must leave the codes without a calibration.")) {
