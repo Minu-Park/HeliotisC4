@@ -442,8 +442,7 @@ struct PlannedRange {
     bool rawPartPreview = true;
     if (typedRangeIndex && frame.parts[*typedRangeIndex].sampleCount() != 0U) {
         rangeIndex = typedRangeIndex;
-        rawPartPreview = !isUsableScale(frame.parts[*rangeIndex].sampleScale)
-            || (frame.scan3dGeometry.has_value() && !heliotis::scan3d::hasUsableGeometry(*frame.scan3dGeometry));
+        rawPartPreview = !isUsableScale(frame.parts[*rangeIndex].sampleScale);
     }
     if (!rangeIndex) {
         for (std::size_t index = 0; index < frame.parts.size(); ++index) {
@@ -470,7 +469,9 @@ struct PlannedRange {
     planned.intensityIndex = attachChannel(frame, FramePartKind::Intensity, planned, anomalies);
     planned.confidenceIndex = attachChannel(frame, FramePartKind::Confidence, planned, anomalies);
 
-    const bool hasCalibratedZ = !rawPartPreview && frame.scan3dGeometry.has_value();
+    // The typed part role and its reported calibration are independent.
+    const bool hasCalibratedZ = !rawPartPreview && frame.scan3dGeometry.has_value()
+        && heliotis::scan3d::hasUsableGeometry(*frame.scan3dGeometry);
     planned.rangeField = fieldDescriptor(rangePart, rawPartPreview ? "Raw Part" : "Range",
                                          hasCalibratedZ ? MeasurementValueDomain::Calibrated
                                                         : MeasurementValueDomain::Native);
@@ -493,7 +494,7 @@ struct PlannedRange {
     }
     planned.sensorType = rawPartPreview
         ? "Heliotis H8 (raw part preview)"
-        : (frame.scan3dGeometry
+        : (hasCalibratedZ
                ? (planned.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
                       ? "Heliotis H8 (CalibratedC pixel grid)"
                       : "Heliotis H8")
